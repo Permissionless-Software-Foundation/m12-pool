@@ -5,20 +5,22 @@
  *
  * The artifact is committed, so CI / other machines do not need to compile
  * before testing (the test suite also checks that the committed artifact
- * matches the source).
+ * matches the source). This command deliberately needs no deploy parameters;
+ * the printed size probe is not a deploy address.
  */
 
 import { compileFile } from 'cashc';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { ARTIFACT_PATH, CONTRACT_SOURCE, offlineProvider, realKeyParams, addressInfo } from './lib/pool.js';
+import { ARTIFACT_PATH, CONTRACT_SOURCE, offlineProvider, compileProbeParams, addressInfo } from './lib/pool.js';
 
 const artifact = compileFile(fileURLToPath(CONTRACT_SOURCE));
 
 mkdirSync(new URL('./contracts/artifacts/', import.meta.url), { recursive: true });
 writeFileSync(fileURLToPath(ARTIFACT_PATH), `${JSON.stringify(artifact, null, 2)}\n`);
 
-const info = addressInfo(artifact, realKeyParams(), offlineProvider());
+// Probe params are intentionally NOT deployable: compile only measures size.
+const info = addressInfo(artifact, compileProbeParams(), offlineProvider());
 
 console.log('compiled M12Pool');
 console.log(`  source        ${fileURLToPath(CONTRACT_SOURCE)}`);
@@ -29,4 +31,4 @@ console.log(`  abi           ${artifact.abi.map((f) => `${f.name}(${f.inputs.map
 console.log(`  redeem script ${info.redeemScriptHex.length / 2} bytes (optimised, incl. constructor args)`);
 console.log(`  script hash   ${info.scriptHash}`);
 console.log('');
-console.log('run `npm run address` for the Gen-0 mainnet address (P2SH20).');
+console.log('run `npm run address` (with treasury/window-start/current-height) for the deploy address.');

@@ -11,8 +11,9 @@
  * standard relay minimum, so each happy-path test pays `tx size + 10` sats,
  * and each negative test pays a fee that is high enough to clear that check
  * (so the failure we observe comes from the contract, not from the fee
- * sanity check). FEE_CEILING = 2000 sats comfortably covers a Gen-0 settle
- * whose unlock script embeds the ~338-byte redeem script.
+ * sanity check). FEE_CEILING = 10 000 sats comfortably covers a Gen-0 settle
+ * whose unlock script embeds the ~376-byte redeem script, and supports ~18
+ * pool inputs at 1 sat/B.
  *
  * Test signing keys are generated randomly at runtime (`randomBytes(32)`).
  * No operator key material exists anywhere in this repo — the real key set is
@@ -21,22 +22,38 @@
 
 import { describe, expect, it } from 'vitest';
 import { compileFile } from 'cashc';
-import { Contract, MockNetworkProvider, SignatureTemplate, TransactionBuilder } from 'cashscript';
+import {
+  Contract,
+  MockNetworkProvider,
+  SighashType,
+  SignatureTemplate,
+  TransactionBuilder,
+} from 'cashscript';
 import type { Artifact } from 'cashscript';
-import { binToHex, decodeCashAddress, hexToBin } from '@bitauth/libauth';
+import {
+  binToHex,
+  createVirtualMachineBch2026,
+  decodeCashAddress,
+  hexToBin,
+} from '@bitauth/libauth';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
   ARTIFACT_PATH,
   CONTRACT_SOURCE,
+  GEN0_DEFAULTS,
   REAL_PUBKEYS,
   TREASURY_PLACEHOLDER_HASH160,
+  VM_TARGET,
+  ZERO_TREASURY_HASH160,
+  assertDistinctSignerKeys,
   addressInfo,
   instantiatePool,
   offlineProvider,
   p2pkhLock,
   realKeyParams,
+  validateDeployParams,
   windowOpenHeight,
   type PoolParams,
 } from '../src/lib/pool.js';
@@ -61,17 +78,29 @@ interface TestKey {
   template: SignatureTemplate;
   /** 33-byte compressed public key. */
   pubkey: Uint8Array;
+  /** Throwaway private key, only so a test can re-sign with a different sighash flag. */
+  privateKey: Uint8Array;
 }
 
 function makeKey(): TestKey {
-  const template = new SignatureTemplate(randomBytes(32));
-  return { template, pubkey: template.publicKey };
+  const privateKey = randomBytes(32);
+  const template = new SignatureTemplate(privateKey);
+  return { template, pubkey: template.publicKey, privateKey };
 }
 
-const FEE_CEILING = 2000n;
-const WINDOW_START = 900_000n;
+const FEE_CEILING = GEN0_DEFAULTS.feeCeiling;
+const WINDOW_START = 950_000n;
 const WINDOW = 12n;
 const POOL_VALUE = 100_000n;
+const TEST_TREASURY = hexToBin('11'.repeat(20));
+
+/** Test-only deploy inputs: all-zero treasury explicitly allowed, window still closed. */
+const TEST_DEPLOY_INPUT = {
+  treasury: ZERO_TREASURY_HASH160,
+  windowStart: WINDOW_START,
+  currentHeight: WINDOW_START - 1n,
+  allowTestTreasury: true,
+} as const;
 
 interface Fixture {
   artifact: Artifact;
@@ -92,7 +121,7 @@ function setup(overrides: { poolValues?: bigint[] } = {}): Fixture {
     op1: keys[0].pubkey,
     op2: keys[1].pubkey,
     op3: keys[2].pubkey,
-    treasury: hexToBin('0000000000000000000000000000000000000015'),
+    treasury: TEST_TREASURY,
     windowStart: WINDOW_START,
     window: WINDOW,
     feeCeiling: FEE_CEILING,
@@ -125,6 +154,8 @@ interface SpendArgs {
   locktime?: number;
   /** Total fee to pay; defaults to `tx size + 10` (a realistic 1 sat/B fee). */
   fee?: bigint;
+  /** Per-input nSequence (e.g. 0xffffffff for an all-final transaction). */
+  sequence?: number;
   /** Extra, already-registered inputs that are not pool UTXOs. */
   extraInputs?: { utxo: ReturnType<MockNetworkProvider['addUtxo']>; unlocker: any }[];
 }
@@ -153,7 +184,8 @@ function buildRaw(
   return contract.getUtxos().then((utxos) => {
     if (utxos.length === 0) throw new Error('no pool utxos to spend');
     const builder = new TransactionBuilder({ provider });
-    builder.addInputs(utxos, unlocker);
+    if (args.sequence === undefined) builder.addInputs(utxos, unlocker);
+    else builder.addInputs(utxos, unlocker, { sequence: args.sequence });
     for (const extra of args.extraInputs ?? []) builder.addInput(extra.utxo, extra.unlocker);
     builder.setLocktime(args.locktime ?? Number(fx.openHeight));
     builder.addOutputs(outputs);
@@ -181,6 +213,11 @@ async function buildSpend(
   return builder;
 }
 
+/** Member P2PKH lock, used by size-cap tests. */
+function fxMemberLock(fx: Fixture): Uint8Array {
+  return p2pkhLock(fx.keys[0]!.pubkey);
+}
+
 /** Standard settle: members + treasury, total = pool - fee. */
 function settleOutputs(fx: Fixture) {
   const treasuryAmount = 25_000n;
@@ -202,6 +239,37 @@ async function expectTxFail(builder: TransactionBuilder): Promise<Error> {
   throw new Error('expected transaction to fail, but it was accepted');
 }
 
+/**
+ * Evaluate only the scripts for one input, skipping the VM's transaction-level
+ * pre-checks (e.g. "outputs exceed inputs" / "at least one output"). This lets
+ * a test prove that the *contract* rejects a case even when a real node would
+ * reject the transaction earlier for the same structural reason.
+ */
+function evaluateInputOnly(
+  builder: TransactionBuilder,
+  inputIndex = 0,
+): { error: string | undefined } {
+  const transaction = (builder as any).buildLibauthTransaction(true);
+  const sourceOutputs = builder.inputs.map((input) => ({
+    lockingBytecode: hexToBin(input.lockingBytecode!),
+    valueSatoshis: input.satoshis,
+  }));
+  const vm = createVirtualMachineBch2026(false);
+  const state = vm.evaluate({ transaction, sourceOutputs, inputIndex } as any);
+  return { error: (state as any).error };
+}
+
+/** Assert a contract-level require failed, optionally pinning the statement. */
+async function expectContractFailure(
+  builder: TransactionBuilder,
+  statement: string,
+): Promise<Error> {
+  const error = await expectTxFail(builder);
+  expect(error.message).toContain('Failing statement:');
+  expect(error.message).toContain(statement);
+  return error;
+}
+
 // ---------------------------------------------------------------------------
 // 1. compile / artifact / address
 // ---------------------------------------------------------------------------
@@ -220,7 +288,8 @@ describe('artifact', () => {
     ]);
 
     const provider = offlineProvider();
-    const info = addressInfo(artifact, realKeyParams(), provider);
+    const params = realKeyParams(TEST_DEPLOY_INPUT);
+    const info = addressInfo(artifact, params, provider);
     expect(info.contractType).toBe('p2sh20');
     expect(info.mainnet).toMatch(/^bitcoincash:p[a-z0-9]{38,}$/);
     // The address encodes hash160(redeem script) as its P2SH20 payload.
@@ -231,7 +300,7 @@ describe('artifact', () => {
 
     // Cross-check the hand-rolled mainnet encoding against CashScript's own
     // address derivation for the same contract instance (P2SH20, same payload).
-    const cashscriptAddress = instantiatePool(artifact, realKeyParams(), provider).address;
+    const cashscriptAddress = instantiatePool(artifact, params, provider).address;
     const decodedOurs = decodeCashAddress(info.mainnet);
     const decodedCashScript = decodeCashAddress(cashscriptAddress);
     if (typeof decodedOurs === 'string' || typeof decodedCashScript === 'string') {
@@ -246,21 +315,48 @@ describe('artifact', () => {
     console.log(`[artifact] mainnet pool address: ${info.mainnet} (redeem ${info.redeemScriptHex.length / 2} bytes)`);
   });
 
-  it('committed deploy record (docs/gen0-params.json) matches the artifact and key set', () => {
+  it('committed deploy record (docs/gen0-params.json) reproduces its own real params', () => {
     const record = JSON.parse(
       readFileSync(fileURLToPath(new URL('../docs/gen0-params.json', import.meta.url)), 'utf8'),
     );
+    expect(record.vmTarget).toBe(VM_TARGET);
     expect(record.contract.artifactFingerprint).toBe((compileArtifact() as any).fingerprint);
     expect(record.keySet).toEqual(REAL_PUBKEYS);
     expect(record.instances).toHaveLength(2);
-    // Every instance in the record must reproduce from the committed artifact.
+    expect(record.treasury).toMatch(/^[0-9a-f]{40}$/);
+    // The old placeholder burn treasury must never be accepted as a deploy value.
+    expect(record.treasury).not.toBe(TREASURY_PLACEHOLDER_HASH160);
+    expect(record.warning).toContain(VM_TARGET);
+    expect(record.currentHeightAtGeneration).toMatch(/^[0-9]+$/);
+
+    const currentHeight = BigInt(record.currentHeightAtGeneration);
+    const allowTestTreasury = record.testParams === true || record.treasuryIsTestValue === true;
+    const firstParams = record.instances[0].params;
+
+    // Every instance reproduces from the params in the record itself (not a
+    // placeholder or a copy of an earlier hard-coded address).
     for (const instance of record.instances) {
+      const p = instance.params;
+      expect(p.treasury).toBe(record.treasury);
+      expect(p.treasury).not.toBe(TREASURY_PLACEHOLDER_HASH160);
+      expect(p.windowStart).toBe(firstParams.windowStart);
+      expect(p.feeCeiling).toBe(firstParams.feeCeiling);
+
       const params: PoolParams = {
-        ...realKeyParams(),
-        window: BigInt(instance.params.window),
+        op1: hexToBin(p.op1),
+        op2: hexToBin(p.op2),
+        op3: hexToBin(p.op3),
+        treasury: hexToBin(p.treasury),
+        windowStart: BigInt(p.windowStart),
+        window: BigInt(p.window),
+        feeCeiling: BigInt(p.feeCeiling),
       };
+      validateDeployParams(params, { currentHeight, allowTestTreasury });
+      expect(instance.windowOpensAtHeight).toBe(
+        (params.windowStart + params.window).toString(),
+      );
+
       const info = addressInfo(compileArtifact(), params);
-      expect(instance.params.treasury).toBe(TREASURY_PLACEHOLDER_HASH160);
       expect(instance.address).toBe(info.mainnet);
       expect(instance.scriptHash).toBe(info.scriptHash);
       expect(instance.redeemScriptHex).toBe(info.redeemScriptHex);
@@ -277,6 +373,94 @@ describe('artifact', () => {
     expect(onDisk.bytecode).toBe(fresh.bytecode);
     expect(onDisk.abi).toEqual(fresh.abi);
     expect(onDisk.constructorInputs).toEqual(fresh.constructorInputs);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 1b. deploy-parameter validation (fail loudly, never derive a degrade address)
+// ---------------------------------------------------------------------------
+
+describe('deploy parameter validation', () => {
+  it('rejects a duplicate signer key before any address is derived', () => {
+    const params = realKeyParams(TEST_DEPLOY_INPUT);
+    const duplicate: PoolParams = { ...params, op2: params.op1 };
+    expect(() => assertDistinctSignerKeys(params.op1, params.op1, params.op3)).toThrow(
+      /pairwise distinct/,
+    );
+    expect(() => addressInfo(compileArtifact(), duplicate)).toThrow(/pairwise distinct/);
+    expect(() => instantiatePool(compileArtifact(), duplicate, offlineProvider())).toThrow(
+      /pairwise distinct/,
+    );
+  });
+
+  it('rejects undefined signer keys', () => {
+    const params = realKeyParams(TEST_DEPLOY_INPUT);
+    expect(() => assertDistinctSignerKeys(params.op1, undefined, params.op3)).toThrow(
+      /op2 is required/,
+    );
+    expect(() =>
+      addressInfo(compileArtifact(), { ...params, op2: undefined as unknown as Uint8Array }),
+    ).toThrow(/op2 is required/);
+  });
+
+  it('requires treasury, windowStart and currentHeight (no defaults)', () => {
+    expect(() =>
+      realKeyParams({ ...TEST_DEPLOY_INPUT, treasury: undefined as unknown as string }),
+    ).toThrow(/treasury is required/);
+    expect(() =>
+      realKeyParams({ ...TEST_DEPLOY_INPUT, windowStart: undefined as unknown as string }),
+    ).toThrow(/windowStart is required/);
+    expect(() =>
+      realKeyParams({ ...TEST_DEPLOY_INPUT, currentHeight: undefined as unknown as string }),
+    ).toThrow(/currentHeight is required/);
+  });
+
+  it('rejects the placeholder burn treasury and the unmarked all-zero test treasury', () => {
+    expect(() =>
+      realKeyParams({ ...TEST_DEPLOY_INPUT, treasury: TREASURY_PLACEHOLDER_HASH160 }),
+    ).toThrow(/PLACEHOLDER/);
+    expect(() =>
+      realKeyParams({ ...TEST_DEPLOY_INPUT, allowTestTreasury: false }),
+    ).toThrow(/all-zero TEST value/);
+    // The explicit TEST opt-in is the only way the all-zero hash is accepted.
+    expect(realKeyParams(TEST_DEPLOY_INPUT).treasury).toEqual(hexToBin(ZERO_TREASURY_HASH160));
+  });
+
+  it('validates 0 < window, 0 < feeCeiling', () => {
+    expect(() => realKeyParams({ ...TEST_DEPLOY_INPUT, window: 0 })).toThrow(/window must be > 0/);
+    expect(() => realKeyParams({ ...TEST_DEPLOY_INPUT, feeCeiling: 0 })).toThrow(
+      /feeCeiling must be > 0/,
+    );
+  });
+
+  it('validates 0 < windowStart + window < 500_000_000', () => {
+    expect(() =>
+      realKeyParams({ ...TEST_DEPLOY_INPUT, windowStart: -5, window: 5 }),
+    ).toThrow(/windowStart \+ window must be > 0/);
+    expect(() =>
+      realKeyParams({ ...TEST_DEPLOY_INPUT, windowStart: 499_999_999, window: 1 }),
+    ).toThrow(/must be < 500000000/);
+    // Just below the threshold is valid (with the TEST treasury opt-in).
+    expect(() =>
+      realKeyParams({
+        ...TEST_DEPLOY_INPUT,
+        windowStart: 499_999_998,
+        window: 1,
+        currentHeight: 1,
+      }),
+    ).not.toThrow();
+  });
+
+  it('rejects a window that is already open at the recorded height', () => {
+    const open = WINDOW_START + WINDOW;
+    expect(() =>
+      realKeyParams({
+        ...TEST_DEPLOY_INPUT,
+        windowStart: WINDOW_START,
+        window: WINDOW,
+        currentHeight: open,
+      }),
+    ).toThrow(/must be greater than currentHeight/);
   });
 });
 
@@ -337,6 +521,21 @@ describe('settle — threshold', () => {
     });
     await expectTxFail(builder);
   });
+
+  it('NEGATIVE: SIGHASH_NONE signatures are valid but rejected by the contract', async () => {
+    const fx = setup();
+    // These signatures are cryptographically valid, but SIGHASH_NONE does not
+    // commit to the payout outputs. The in-script sighash-byte check rejects
+    // them before they can authorise a settle.
+    const none1 = new SignatureTemplate(fx.keys[0]!.privateKey, SighashType.SIGHASH_NONE);
+    const none2 = new SignatureTemplate(fx.keys[1]!.privateKey, SighashType.SIGHASH_NONE);
+    const builder = await buildSpend(fx, settleOutputs(fx), {
+      signers: [],
+      active: [true, true, false],
+      sigTemplates: [none1, none2, EMPTY_SIG],
+    });
+    await expectContractFailure(builder, 'raw.split(raw.length - 1)[1] == 0x61');
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -351,10 +550,10 @@ describe('settle — approved outputs only', () => {
       (fee) => {
         const distributable = POOL_VALUE - fee;
         return [
-          { to: p2pkhLock(fx.keys[0].pubkey), amount: 30_000n },
-          { to: p2pkhLock(fx.keys[1].pubkey), amount: 30_000n },
-          { to: p2pkhLock(fx.keys[2].pubkey), amount: 30_000n },
-          { to: p2pkhLock(fx.params.treasury), amount: distributable - 90_000n },
+          { to: p2pkhLock(fx.keys[0].pubkey), amount: 25_000n },
+          { to: p2pkhLock(fx.keys[1].pubkey), amount: 25_000n },
+          { to: p2pkhLock(fx.keys[2].pubkey), amount: 25_000n },
+          { to: p2pkhLock(fx.params.treasury), amount: distributable - 75_000n },
         ];
       },
       { signers: [0, 1] },
@@ -375,8 +574,7 @@ describe('settle — approved outputs only', () => {
       },
       { signers: [0, 1] },
     );
-    const error = await expectTxFail(builder);
-    expect(error.message).toMatch(/Require statement failed/);
+    await expectContractFailure(builder, 'tx.outputs[j].lockingBytecode == new LockingBytecodeP2PKH');
   });
 
   it('NEGATIVE: an OP_RETURN output is rejected', async () => {
@@ -392,7 +590,28 @@ describe('settle — approved outputs only', () => {
       },
       { signers: [0, 1] },
     );
-    await expectTxFail(builder);
+    await expectContractFailure(builder, 'tx.outputs[j].lockingBytecode == new LockingBytecodeP2PKH');
+  });
+
+  it('NEGATIVE: a token-bearing output cannot ride a settle', async () => {
+    const fx = setup();
+    const category = '11'.repeat(32);
+    const builder = await buildSpend(
+      fx,
+      (fee) => {
+        const distributable = POOL_VALUE - fee;
+        return [
+          {
+            to: p2pkhLock(fx.keys[0].pubkey),
+            amount: distributable - 1_000n,
+            token: { category, amount: 1n },
+          },
+          { to: p2pkhLock(fx.params.treasury), amount: 1_000n },
+        ];
+      },
+      { signers: [0, 1] },
+    );
+    await expectContractFailure(builder, 'tx.outputs[j].tokenCategory.length == 0');
   });
 
   it('NEGATIVE: settle cannot leave change at the pool address', async () => {
@@ -430,22 +649,21 @@ describe('settle — value conservation', () => {
     expect(error.message).toMatch(/require|failed|evaluat/i);
   });
 
-  it('NEGATIVE: an aggregate that pays out more than the pool holds cannot even be built', async () => {
-    // NOTE: this is a builder-level rejection, not a VM one: the SDK refuses to
-    // build a transaction whose outputs exceed its inputs (negative fee) before
-    // the contract ever runs. The contract's `sumIn - sumOut >= 0` require is
-    // the on-chain backstop for other (custom) transaction builders.
+  it('NEGATIVE (VM): the contract itself rejects an over-payout (sumIn - sumOut >= 0)', async () => {
+    // Bypass the SDK's negative-fee guard so the contract, not the builder, is
+    // the component under test. The VM verifies the signed transaction and the
+    // in-script `require(sumIn - sumOut >= 0)` must fail.
     const fx = setup();
-    await expect(
-      buildSpend(
-        fx,
-        () => [
-          { to: p2pkhLock(fx.keys[0].pubkey), amount: POOL_VALUE + 1n },
-          { to: p2pkhLock(fx.params.treasury), amount: 546n },
-        ],
-        { signers: [0, 1], fee: 500n },
-      ),
-    ).rejects.toThrow();
+    const { builder } = await buildRaw(
+      fx,
+      [{ to: p2pkhLock(fx.keys[0].pubkey), amount: POOL_VALUE + 1n }],
+      { signers: [0, 1] },
+    );
+    const result = evaluateInputOnly(builder);
+    expect(result.error).toBeTruthy();
+    // The rejection must come from the contract, not the VM's early sum check.
+    expect(result.error).not.toMatch(/sum of transaction output values exceeds/);
+    expect(result.error).toContain('OP_VERIFY');
   });
 
   it('sums values across multiple pool UTXOs', async () => {
@@ -459,12 +677,56 @@ describe('settle — value conservation', () => {
     const fx = setup({ poolValues: [40_000n, 30_000n, 30_000n] });
     const builder = await buildSpend(fx, settleOutputs(fx), { signers: [0, 1] });
     const size = builder.getTransactionSize();
-    // 3 pool inputs + 2 outputs must fit under the 2000-sat ceiling at the
+    // 3 pool inputs + 2 outputs must fit under the 10 000-sat ceiling at the
     // 1 sat/B relay minimum, otherwise pool funds could not be consolidated.
     // eslint-disable-next-line no-console
     console.log(`[fees] 3-input settle tx size: ${size} bytes (ceiling ${FEE_CEILING})`);
     expect(size).toBeLessThanOrEqual(FEE_CEILING);
     await expect(builder.send()).resolves.toBeTruthy();
+  });
+
+  it('the 10 000-sat ceiling covers a 17-input settle but not 18 at 1 sat/B', async () => {
+    // Derived size cap documented in docs/verification.md §4.2. Build (do not
+    // send) 17- and 18-input transactions and check the 1 sat/B fee needed.
+    const many = await setup({ poolValues: Array.from({ length: 18 }, () => 10_000n) });
+    const buildMany = async (count: number) => {
+      const utxos = (await many.contract.getUtxos()).slice(0, count);
+      const unlocker = many.contract.unlock.spend(
+        many.keys[0]!.template,
+        many.keys[1]!.template,
+        EMPTY_SIG,
+        true,
+        true,
+        false,
+        false,
+      );
+      const builder = new TransactionBuilder({ provider: many.provider });
+      builder.addInputs(utxos, unlocker);
+      builder.setLocktime(Number(many.openHeight));
+      const total = BigInt(count) * 10_000n;
+      builder.addOutputs([
+        { to: fxMemberLock(many), amount: total - 25_000n },
+        { to: p2pkhLock(many.params.treasury), amount: 25_000n },
+      ]);
+      return builder.getTransactionSize();
+    };
+    const size17 = await buildMany(17);
+    const size18 = await buildMany(18);
+    // eslint-disable-next-line no-console
+    console.log(`[fees] 17-input=${size17} B, 18-input=${size18} B (ceiling ${FEE_CEILING})`);
+    expect(size17).toBeLessThanOrEqual(FEE_CEILING);
+    expect(size18).toBeGreaterThan(FEE_CEILING);
+  });
+
+  it('NEGATIVE (VM): a zero-output transaction is rejected by the script', async () => {
+    // The SDK refuses to build a zero-output transaction, so bypass that check
+    // and let the VM prove the in-script `require(tx.outputs.length > 0)` fires.
+    const fx = setup();
+    const { builder } = await buildRaw(fx, [], { signers: [0, 1] });
+    const result = evaluateInputOnly(builder);
+    expect(result.error).toBeTruthy();
+    expect(result.error).not.toMatch(/must have at least one output/);
+    expect(result.error).toContain('OP_VERIFY');
   });
 
   it('NEGATIVE: a non-pool input cannot be mixed into the value math', async () => {
@@ -500,14 +762,30 @@ describe('settle — value conservation', () => {
 // ---------------------------------------------------------------------------
 
 describe('settle — CLTV window', () => {
-  it('NEGATIVE: evaluation one block before the window opens fails', async () => {
+  it('NEGATIVE: evaluation one block before the window opens fails at CLTV', async () => {
     const fx = setup();
     const builder = await buildSpend(fx, settleOutputs(fx), {
       signers: [0, 1],
       locktime: Number(fx.openHeight) - 1,
     });
     const error = await expectTxFail(builder);
-    expect(error.message).toMatch(/locktime|require|failed|evaluat/i);
+    expect(error.message).toContain('Failing statement: require(tx.time >= windowStart + window)');
+    const vmMessage = (error as { libauthErrorMessage?: string }).libauthErrorMessage;
+    expect(vmMessage).toMatch(/OP_CHECKLOCKTIMEVERIFY/);
+    expect(vmMessage).toContain(`required locktime: ${fx.openHeight}`);
+  });
+
+  it('NEGATIVE: an all-final sequence disables locktime and is rejected', async () => {
+    const fx = setup();
+    const builder = await buildSpend(fx, settleOutputs(fx), {
+      signers: [0, 1],
+      locktime: Number(fx.openHeight),
+      sequence: 0xffffffff,
+    });
+    const error = await expectTxFail(builder);
+    const vmMessage = (error as { libauthErrorMessage?: string }).libauthErrorMessage ?? '';
+    // BIP65: CLTV must fail if the input sequence is final (0xffffffff).
+    expect(vmMessage).toMatch(/sequence|final/i);
   });
 
   it('succeeds exactly at the window-open height', async () => {
@@ -531,10 +809,10 @@ describe('settle — CLTV window', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 7. carry-over / liveness path
+// 7. carry-over / consolidation path
 // ---------------------------------------------------------------------------
 
-describe('carry-over — liveness fallback', () => {
+describe('carry-over — consolidation path', () => {
   it('returns the pool to its own address with a fee inside the ceiling', async () => {
     const fx = setup();
     const builder = await buildSpend(
@@ -577,8 +855,22 @@ describe('carry-over — liveness fallback', () => {
       (fee) => [{ to: p2pkhLock(fx.keys[0].pubkey), amount: POOL_VALUE - fee }],
       { signers: [0, 1], carryOver: true },
     );
-    const error = await expectTxFail(builder);
-    expect(error.message).toMatch(/Require statement failed/);
+    await expectContractFailure(builder, 'tx.outputs[j].lockingBytecode == own');
+  });
+
+  it('NEGATIVE: a token-bearing output cannot ride a carry-over', async () => {
+    const fx = setup();
+    const category = '22'.repeat(32);
+    const builder = await buildSpend(
+      fx,
+      (fee) => [{
+        to: hexToBin(fx.contract.lockingBytecode),
+        amount: POOL_VALUE - fee,
+        token: { category, amount: 1n },
+      }],
+      { signers: [0, 1], carryOver: true },
+    );
+    await expectContractFailure(builder, 'tx.outputs[j].tokenCategory.length == 0');
   });
 
   it('NEGATIVE: carry-over still obeys the fee ceiling', async () => {

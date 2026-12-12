@@ -11,12 +11,15 @@ pragma cashscript ^0.14.0;
  *                every output must be a P2PKH locking script of one of the
  *                three embedded operator pubkeys, or of the treasury.
  *
- *   carryOver  (carryOver = true)  — liveness fallback (runbook §6.1):
+ *   carryOver  (carryOver = true)  — consolidation path (runbook §6.1):
  *                send the pool back to its own address, undistributed.
- *                Funds are never lost when a signer is unavailable; the next
- *                epoch settles the rolled-forward scores. It also doubles as
- *                a consolidation path (3 pool UTXOs -> 1) inside the fee
- *                ceiling.
+ *                It obeys the SAME 2-of-3 threshold and the SAME CLTV floor
+ *                as settle, so it is NOT an independent liveness guarantee:
+ *                if two or more operators are unavailable, carry-over cannot
+ *                run either and the next epoch needs operator cooperation.
+ *                Its real value is consolidation (e.g. 3 pool UTXOs -> 1)
+ *                inside the fee ceiling so the aggregator can keep settles
+ *                within that ceiling.
  *
  * Authority is "at least 2 of the 3 embedded keys", implemented with
  * repeated `checkSig` on distinct public keys (no `checkMultiSig`).
@@ -29,6 +32,15 @@ pragma cashscript ^0.14.0;
  * The miner fee is not readable from script, so the ceiling is the hard cap
  * on what a settle/carry-over may burn.
  *
+ * Sighash rule: every authorising signature must use
+ * SIGHASH_ALL | SIGHASH_UTXOS (plus the mandatory BCH FORKID bit), i.e. the
+ * trailing sighash byte must be exactly 0x61. This is enforced in-script below,
+ * so a SIGHASH_NONE signer cannot let an aggregator change the outputs after
+ * signing, and SIGHASH_ANYONECANPAY cannot let extra inputs be added later.
+ *
+ * Token rule: the pool never holds or moves tokens. Every spent input and
+ * every created output must have an empty token category.
+ *
  * Lock rule (BIP65 CLTV): no spend is valid before `windowStart + window`.
  * `windowStart` is an absolute block height (or UNIX time) chosen at deploy
  * time; `window` is normally 1008 (~1 week) and is shortened for the
@@ -39,6 +51,16 @@ pragma cashscript ^0.14.0;
  * funds but does not move the deadline: the deadline is a constant of this
  * contract instance / address. See docs/verification.md §4.1.
  */
+// BCH signing serialization appends the sighash byte after the signature.
+// The SDK adds the mandatory FORKID bit, so the only accepted value is
+// SIGHASH_ALL (0x01) | SIGHASH_UTXOS (0x20) | SIGHASH_FORKID (0x40) = 0x61.
+// This rejects SIGHASH_NONE / SIGHASH_SINGLE / SIGHASH_ANYONECANPAY even when
+// the underlying signature itself is valid.
+function requireSighashAllUtxos(sig s) {
+    bytes raw = bytes(s);
+    require(raw.split(raw.length - 1)[1] == 0x61);
+}
+
 contract M12Pool(
     pubkey op1,
     pubkey op2,
@@ -52,13 +74,22 @@ contract M12Pool(
         // ---- 1. threshold: >= 2 valid signatures from 2 DISTINCT keys ----
         int valid = 0;
         if (a1) {
-            if (checkSig(s1, op1)) { valid = valid + 1; }
+            if (checkSig(s1, op1)) {
+                requireSighashAllUtxos(s1);
+                valid = valid + 1;
+            }
         }
         if (a2) {
-            if (checkSig(s2, op2)) { valid = valid + 1; }
+            if (checkSig(s2, op2)) {
+                requireSighashAllUtxos(s2);
+                valid = valid + 1;
+            }
         }
         if (a3) {
-            if (checkSig(s3, op3)) { valid = valid + 1; }
+            if (checkSig(s3, op3)) {
+                requireSighashAllUtxos(s3);
+                valid = valid + 1;
+            }
         }
         require(valid >= 2);
 
@@ -68,6 +99,13 @@ contract M12Pool(
         // ---- 3. conservation + output whitelist ----
         // P2SH20 lock of this exact contract instance (same redeem script =>
         // same address). Recomputed in-script so it tracks constructor args.
+        //
+        // NOTE: OP_ACTIVEBYTECODE returns the redeem bytecode from the last
+        // executed OP_CODESEPARATOR onward. This script has no OP_CODESEPARATOR,
+        // so `own` is the full redeem script. Do NOT add a codeseparator above
+        // this point: `own` would silently change and every spend would fail
+        // closed (funds stuck). A future codeseparator edit needs a different
+        // commitment scheme.
         bytes own = new LockingBytecodeP2SH20(hash160(this.activeBytecode));
 
         int sumIn = 0;
@@ -77,6 +115,9 @@ contract M12Pool(
         // the whole pool and no foreign UTXO can be mixed in.
         for (int i = 0; i < tx.inputs.length; i = i + 1) {
             require(tx.inputs[i].lockingBytecode == own);
+            // The pool is BCH-only. Reject token-bearing pool UTXOs explicitly
+            // (fail closed) instead of relying on consensus token conservation.
+            require(tx.inputs[i].tokenCategory.length == 0);
             sumIn = sumIn + tx.inputs[i].value;
         }
 
@@ -86,8 +127,13 @@ contract M12Pool(
         require(tx.outputs.length > 0);
 
         for (int j = 0; j < tx.outputs.length; j = j + 1) {
+            // No token-bearing output may ride a settle or carry-over. This is
+            // independent of the destination whitelist: a token output to a
+            // member/treasury address would otherwise pass the lock check.
+            require(tx.outputs[j].tokenCategory.length == 0);
+
             if (carryOver) {
-                // Liveness path: outputs may only go back to this pool.
+                // Consolidation path: outputs may only go back to this pool.
                 require(tx.outputs[j].lockingBytecode == own);
             } else {
                 // Settle path: member P2PKH or treasury P2PKH only.
