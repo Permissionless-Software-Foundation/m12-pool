@@ -1,0 +1,17 @@
+{
+  "note": "GEN-1 WEEKLY-WINDOW CANDIDATE (NOT deployed, NOT funded). Generated 2026-12-12 as the steady-state roll candidate once Chris green-lights. window=1008 (~1 week).",
+  "params": {
+    "treasury": "22c8565e056cccf3f859aeda15484d7b2604a5fa",
+    "treasuryAddr": "bitcoincash:qq3vs4j7q4kveulctxhd592gf4ajvp99lgpganu56e",
+    "windowStart": 981460,
+    "window": 1008,
+    "windowOpens": 982468,
+    "feeCeiling": 10000
+  },
+  "scriptHash": "e3d66c5ddeb41419f825aebf6351284c0664a396",
+  "address": "bitcoincash:pr3avmzam66pgx0cykht7c639pxqve9rjcady9s7sh",
+  "redeemBytes": 376,
+  "keys": "same 2-of-3 key set as Gen-0 (Sam+devops+Chris)",
+  "generatedAtHeight": 981457,
+  "status": "candidate — regenerate npm run address at deploy time with live height"
+}
