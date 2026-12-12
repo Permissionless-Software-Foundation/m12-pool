@@ -1,0 +1,25 @@
+{
+  "name": "m12-pool",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "description": "M12 Gen-0 pin-network pool payout contract (CashScript, 2-of-3 threshold, BCH mainnet)",
+  "scripts": {
+    "compile": "tsx src/compile.ts",
+    "address": "tsx src/address.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@bitauth/libauth": "^3.1.0-next.8",
+    "cashscript": "^0.14.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "cashc": "^0.14.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

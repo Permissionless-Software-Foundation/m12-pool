@@ -1,0 +1,106 @@
+pragma cashscript ^0.14.0;
+
+/*
+ * M12 pin-network payout pool — Gen-0 (2-of-3 threshold, P2SH20)
+ * =============================================================
+ *
+ * Holds the pin-network pool funds. Two spending modes, both gated by the
+ * same three checks (threshold, CLTV window, value conservation):
+ *
+ *   settle     (carryOver = false) — pay the epoch's approved payouts:
+ *                every output must be a P2PKH locking script of one of the
+ *                three embedded operator pubkeys, or of the treasury.
+ *
+ *   carryOver  (carryOver = true)  — liveness fallback (runbook §6.1):
+ *                send the pool back to its own address, undistributed.
+ *                Funds are never lost when a signer is unavailable; the next
+ *                epoch settles the rolled-forward scores. It also doubles as
+ *                a consolidation path (3 pool UTXOs -> 1) inside the fee
+ *                ceiling.
+ *
+ * Authority is "at least 2 of the 3 embedded keys", implemented with
+ * repeated `checkSig` on distinct public keys (no `checkMultiSig`).
+ * The spender selects which keys it presents with the booleans `a1..a3`;
+ * a key that is not selected is never checked, so its `sig` argument may be
+ * an empty byte string (keeps NULLFAIL out of the way).
+ *
+ * Value rule: fee = sum(input values) - sum(output values), and
+ *   0 <= fee <= feeCeiling.
+ * The miner fee is not readable from script, so the ceiling is the hard cap
+ * on what a settle/carry-over may burn.
+ *
+ * Lock rule (BIP65 CLTV): no spend is valid before `windowStart + window`.
+ * `windowStart` is an absolute block height (or UNIX time) chosen at deploy
+ * time; `window` is normally 1008 (~1 week) and is shortened for the
+ * mainnet "synthetic week" acceptance run.
+ * NOTE: this is a FLOOR, not a bounded window — BCH script cannot read the
+ * current block height, so nothing can stop a spend after the window (the
+ * weekly cadence is off-chain policy). It also means carry-over preserves
+ * funds but does not move the deadline: the deadline is a constant of this
+ * contract instance / address. See docs/verification.md §4.1.
+ */
+contract M12Pool(
+    pubkey op1,
+    pubkey op2,
+    pubkey op3,
+    bytes20 treasury,
+    int windowStart,
+    int window,
+    int feeCeiling
+) {
+    function spend(sig s1, sig s2, sig s3, bool a1, bool a2, bool a3, bool carryOver) {
+        // ---- 1. threshold: >= 2 valid signatures from 2 DISTINCT keys ----
+        int valid = 0;
+        if (a1) {
+            if (checkSig(s1, op1)) { valid = valid + 1; }
+        }
+        if (a2) {
+            if (checkSig(s2, op2)) { valid = valid + 1; }
+        }
+        if (a3) {
+            if (checkSig(s3, op3)) { valid = valid + 1; }
+        }
+        require(valid >= 2);
+
+        // ---- 2. CLTV window: nothing leaves before the window opens ----
+        require(tx.time >= windowStart + window);
+
+        // ---- 3. conservation + output whitelist ----
+        // P2SH20 lock of this exact contract instance (same redeem script =>
+        // same address). Recomputed in-script so it tracks constructor args.
+        bytes own = new LockingBytecodeP2SH20(hash160(this.activeBytecode));
+
+        int sumIn = 0;
+        int sumOut = 0;
+
+        // Every input must be this pool, so the value math below accounts for
+        // the whole pool and no foreign UTXO can be mixed in.
+        for (int i = 0; i < tx.inputs.length; i = i + 1) {
+            require(tx.inputs[i].lockingBytecode == own);
+            sumIn = sumIn + tx.inputs[i].value;
+        }
+
+        // Belt and braces: an output-less transaction is consensus-invalid, but
+        // make the requirement explicit so this script never relies on it (a
+        // zero-output carry-over would otherwise be an all-fee burn).
+        require(tx.outputs.length > 0);
+
+        for (int j = 0; j < tx.outputs.length; j = j + 1) {
+            if (carryOver) {
+                // Liveness path: outputs may only go back to this pool.
+                require(tx.outputs[j].lockingBytecode == own);
+            } else {
+                // Settle path: member P2PKH or treasury P2PKH only.
+                require(tx.outputs[j].lockingBytecode == new LockingBytecodeP2PKH(hash160(op1))
+                     || tx.outputs[j].lockingBytecode == new LockingBytecodeP2PKH(hash160(op2))
+                     || tx.outputs[j].lockingBytecode == new LockingBytecodeP2PKH(hash160(op3))
+                     || tx.outputs[j].lockingBytecode == new LockingBytecodeP2PKH(treasury));
+            }
+            sumOut = sumOut + tx.outputs[j].value;
+        }
+
+        // Fee must be non-negative and no larger than the ceiling.
+        require(sumIn - sumOut >= 0);
+        require(sumIn - sumOut <= feeCeiling);
+    }
+}
