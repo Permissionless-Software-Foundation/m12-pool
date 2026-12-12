@@ -7,6 +7,11 @@
   "scripts": {
     "compile": "tsx src/compile.ts",
     "address": "tsx src/address.ts",
+    "aggregate": "tsx src/loop/aggregate.ts",
+    "build": "tsx src/loop/build.ts",
+    "sign": "tsx src/loop/sign.ts",
+    "combine": "tsx src/loop/combine.ts",
+    "verify": "tsx src/loop/verify.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit"

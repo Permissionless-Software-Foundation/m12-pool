@@ -1,19 +1,24 @@
 # M12 pool contract — verification writeup
 
-Scope: `src/contracts/M12Pool.cash` (Gen-0: 2-of-3 threshold, P2SH20, mainnet).
-Everything below was produced locally. **Nothing was deployed or broadcast; no
-real keys are in this repo.**
+Scope: `src/contracts/M12Pool.cash` (Gen-0: 2-of-3 threshold, P2SH20, mainnet)
+and the synthetic-week settlement loop harness in `src/loop/`.
+
+The Gen-0 contract **is deployed on BCH mainnet and funded** (50 000 sats).
+All contract and loop tests are offline; **no settlement has been broadcast by
+this tooling** and no real keys are in this repo.
 
 - CashScript SDK / compiler: **0.14.0** (`cashscript@0.14.0`, `cashc@0.14.0`)
 - VM target: **`BCH_2026_05`** (see §4.4; this is a 2026 VM requirement, not
   2025)
-- Test runner: vitest 2.1.8, `MockNetworkProvider` (`validateTransactions: true`)
+- Test runner: vitest 2.1.8, `MockNetworkProvider` (`validateTransactions: true`),
+  plus `createVirtualMachineBch2026` for the loop's offline VM checks
 
 ---
 
 ## 1. What the tests prove
 
-`npm test` → **42 tests, all passing**. Positive tests are not "compile-only":
+`npm test` → **74 tests, all passing** (42 contract + 32 loop). Positive
+contract tests are not "compile-only":
 `MockNetworkProvider.sendRawTransaction()` verifies every transaction against
 the **actual locking bytecode** of the spent UTXOs using the BCH VM, so a
 passing test means the redeem script really executed and returned true. Negative
@@ -98,30 +103,37 @@ closed even if another builder or a future consensus change gets that far.
 
 ---
 
-## 2. Generated record (currently TEST params)
+## 2. Generated record (Gen-0, deployed mainnet)
 
 `npm run address` writes `docs/gen0-params.json` (params, script hashes,
 addresses, locking bytecodes, full redeem script hex, artifact fingerprint,
-`vmTarget`, generation height). The committed record is deliberately marked
-**`testParams: true`** and uses an all-zero TEST treasury:
+`vmTarget`, generation height). The committed record holds the **real Gen-0
+deploy parameters** (`testParams: false`):
 
 ```
-treasury        0000000000000000000000000000000000000000   <- TEST ONLY
-windowStart     950000
-currentHeight   949000 at generation
+key set         op1 023f6912…fad (Sam) · op2 02b11781…8ab (devops)
+                op3 02923955…0c9 (Chris, standby)
+treasury        22c8565e056cccf3f859aeda15484d7b2604a5fa
+windowStart     981437
+currentHeight   981433 at generation
+window          12              (synthetic-week acceptance window)
+window opens    981449 = windowStart + window
 feeCeiling      10000
 vmTarget        BCH_2026_05
-weekly          window 1008  →  scriptHash bbc7877b7224ec2696e0be9c02f4f90069dd3cd3
-                                address    bitcoincash:pzau0pmmwgjwcf5kuzlfcqh5lyqxnhfu6vazvx3tdh
-synthetic       window 12    →  scriptHash 67c10bb073afade1b8bc5de39e9c068f0679a683
-                                address    bitcoincash:ppnuzzaswwh6mcdch3w7885uq68sv7dxsvl7cdaw28
-redeem          376 bytes (weekly)
+scriptHash      f91c7561bd45c151ed8ce456e99824a4937c4440
+address         bitcoincash:pru3catph4zuz50d3nj9d6vcyjjfxlzygqd6xe2rpk
+locking         a914f91c7561bd45c151ed8ce456e99824a4937c444087
+redeem          374 bytes
+funded UTXO     7a7955f47d88e172febb00e86ffba54d9552ca085ce3e64cff743f728a2d7821:0
+                value 50 000 sats, single pool input
 ```
 
-**These addresses are not deployable.** Regenerate with the real treasury hash,
-real `windowStart` and current height, and without
-`--allow-test-treasury`. Because `windowStart` is part of the redeem script,
-each window value yields a different address.
+Both labels in the record (`gen0-weekly`, `gen0-synthetic-week`) currently
+resolve to the same address because the deployed instance was recorded with
+`window = 12`; `window` and `windowStart` are part of the redeem script, so any
+change yields a different address. The test suite and `loadGen0Config()`
+re-derive the address/redeem script from the record + committed artifact and
+fail on any drift; the loop harness never recompiles or redeploys.
 
 ---
 
@@ -267,5 +279,94 @@ carry-over.
 6. Confirm the target network is on the **`BCH_2026_05`** VM. Pre-2026 testbeds
    will fail every spend.
 7. Seed the pool with a **single** UTXO (dust-scale) for the synthetic week.
-8. Only then broadcast; nothing in this repo does that. **Do not fund before the
-   VM activation and the treasury/window parameters are final.**
+8. Broadcast only through `npm run combine -- … --broadcast` (§6). **Do not
+   fund before the VM activation and the treasury/window parameters are final.**
+
+---
+
+## 5. Synthetic-week settlement loop harness
+
+The contract is deployed and funded; the loop harness (`src/loop/`) drives the
+acceptance settlement without touching the contract or its deploy record.
+
+| Module | Responsibility |
+|---|---|
+| `aggregate.ts` | Pure deterministic averaging of operator score attestations. Excludes self-scores, duplicates and unknown operators; a round with a missing submitter is excluded (no personnel payout, distributable → treasury). Largest-remainder rounding to whole sats; exact fractional ties break by operator declaration order (`op1` first). |
+| `build.ts` | Composes the single-input settle with **locktime 981449** (`windowStart + window`) and sequence **`0xfffffffe`**, empty signature placeholders, `a1=true, a2=true, a3=false, carryOver=false`, and plan outputs. Writes `out/loop/unsigned-tx.hex` + `out/loop/plan.json`; validates everything offline. |
+| `sign.ts` | Operator leg. Reads `<repo-parent>/.wallets/<name>.json` (psf-bch-wallet format) READ ONLY, refuses a key that is not the embedded `--key` role, and prints **only** the 65-byte `0x61` signature hex. This is what devops runs on their Pi. |
+| `combine.ts` | Verifies each signature against the embedded op1/op2 pubkeys, fills the scriptSig, evaluates the final tx with the BCH 2026 VM, and prints the raw tx hex. Broadcast only with explicit `--broadcast`. |
+| `verify.ts` | Read-only on-chain check: fetch raw tx, decode locally, derive per-output addresses, compare payouts/fee with the plan, report confirmations. |
+
+### 5.1 Loop tests (32)
+
+| Area | Proves |
+|---|---|
+| aggregate | equal 100/100 → 24 500 / 24 500 / 0 treasury, fee 1000; asymmetric mean split with largest-remainder; missing submitter excludes the round; self-score + duplicate exclusion; exact-tie tie-break (op1 first); all-zero scores → treasury; JSON round-trip. |
+| build | 1 input = the pool UTXO, locktime 981449, non-final sequence, Sam/devops P2PKH outputs, conservation inside the ceiling, exact final-size estimate. **NEGATIVE**: >1 input, unauthorised output, token-bearing output, fee above ceiling, all-final sequence. |
+| sign | throwaway-key signature is 65 bytes ending `0x61`, verifies as Schnorr over the 0x61 preimage and under op1 (not op2); wrong role key refused; psf-bch-wallet file loads, signs, and is byte-identical afterwards. |
+| happy path | build → sign op1 + op2 → combine produces a VM-accepted final tx; signatures cannot be swapped; wrong sighash byte rejected. |
+| broadcast guard | combine does not touch the network without `--broadcast`; the v6 `{hexes:[hex]}` POST body and txid parsing are exercised with a mocked fetch; a broadcast rejection is surfaced, not swallowed. |
+| verify | JSON-string / object / bare-hex response shapes; output addresses and plan match; confirmations from `confirmations` or `height`+`getBlockCount`; mismatch reported. All network mocked. |
+| Gen-0 config | committed record + artifact + constants agree; real layout builds offline with 24 500/24 500 outputs and locktime 981449. |
+
+### 5.2 Locktime / sequence detail
+
+`require(tx.time >= windowStart + window)` is BIP65 CLTV. The harness pins
+`nLockTime = 981449` exactly and sets the input sequence to `0xfffffffe` (not
+`0xffffffff`), because BIP65 disables locktime when every sequence is final. A
+settle can only be mined at height ≥ 981449; it remains spendable afterwards
+(the CLTV is a floor, not an upper bound — see §4.1).
+
+---
+
+## 6. On-chain verification procedure
+
+```bash
+# 1. Plan + unsigned tx (offline)
+npm run aggregate                       # inspect payout plan
+npm run build                           # out/loop/plan.json + unsigned-tx.hex
+
+# 2. Sam signs his leg (op1)
+npm run sign -- --wallet <sam-wallet> --tx "$(cat out/loop/unsigned-tx.hex)" --key op1
+
+# 3. devops signs on their Pi (same command, their wallet)
+npm run sign -- --wallet ops2 --tx "$(cat out/loop/unsigned-tx.hex)" --key op2
+
+# 4. Combine + review (NO broadcast)
+npm run combine -- --tx-file out/loop/unsigned-tx.hex \
+  --sig1 <sam-sig> --sig2 <ops2-sig> --out out/loop/final-tx.hex
+
+# 5. Explicit broadcast (only after review and only at/after height 981449)
+npm run combine -- --tx-file out/loop/unsigned-tx.hex \
+  --sig1 <sam-sig> --sig2 <ops2-sig> --broadcast
+
+# 6. Read-only confirmation
+npm run verify -- --txid <txid>
+```
+
+The broadcast route is
+`POST https://bch.fullstack.cash/v6/full-node/rawtransactions/sendRawTransaction`
+with body `{"hexes":["<rawtx>"]}`; it returns a JSON array of txids. The
+`combine` command checks that the returned txid equals the locally computed
+txid and refuses to report a mismatch.
+
+`verify` fetches
+`GET https://bch.fullstack.cash/v6/full-node/rawtransactions/getRawTransaction/<txid>`.
+On the current deployment this returns a **JSON string containing the hex**
+(`"0200…"`); the verifier also accepts a verbose/JSON object with
+`hex`/`result`/`txHex` and bare hex. It then:
+
+1. decodes the transaction locally (no trusting the API's decoding);
+2. derives each output's P2PKH/P2SH mainnet address from its locking bytecode;
+3. checks every nonzero plan leg (amount + locking bytecode) appears exactly
+   once, with no unexpected output and no token category;
+4. checks `sumIn - sumOut == plan.feeSats` and the fee ceiling;
+5. reports confirmations from a verbose `confirmations` field, or computes
+   `tip - height + 1` using `getBlockCount`, or reports 0 (mempool) when the
+   transaction is not yet in a block. Exits non-zero on a plan mismatch.
+
+Manual sanity checks before broadcasting: the unsigned/final tx must spend
+`7a79…7821:0`, locktime must be `981449`, sequence `0xfffffffe`, every output
+must pay `edb4…e9a` (Sam), `2476…996` (devops) or `22c8…5fa` (treasury), and
+the fee must be ≤ 10 000 sats. `combine` enforces all of these and the VM check
+before printing.

@@ -1,0 +1,8 @@
+{
+  "epoch": "gen0-synthetic-week-1",
+  "note": "Synthetic-week acceptance round. Each operator scores the OTHER operator; self-scores are excluded by the aggregator. op3 (Chris) is standby for Gen-0 and does not submit.",
+  "attestations": [
+    { "from": "op1", "to": "op2", "score": 100 },
+    { "from": "op2", "to": "op1", "score": 100 }
+  ]
+}

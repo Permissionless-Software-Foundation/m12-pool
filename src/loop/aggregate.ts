@@ -1,0 +1,449 @@
+/**
+ * Deterministic payout aggregation for the synthetic-week loop.
+ *
+ * Input: operators' score attestations for the *other* operators. For Gen-0
+ * the loop round is Sam scoring devops and devops scoring Sam:
+ *
+ *   { "from": "op1", "to": "op2", "score": 100 }   // Sam scores devops
+ *   { "from": "op2", "to": "op1", "score": 100 }   // devops scores Sam
+ *
+ * Rules (all pure functions — no I/O, no clock, no randomness):
+ *
+ *  - Self-scores are excluded. So are attestations from/to unknown operators
+ *    and duplicate (from,to) pairs.
+ *  - A round only counts if *every* required submitter submitted and every
+ *    subject got one score from every other submitter. If a submitter is
+ *    missing, the whole round is excluded: no personnel payout, and the
+ *    distributable amount goes to treasury.
+ *  - Each subject's weight is the mean of its scores. Because a complete round
+ *    gives every subject the same number of scores, the mean is exactly the
+ *    score sum divided by that common count, so allocation is done with exact
+ *    integer arithmetic on the score sums.
+ *  - `poolValue - feeBudget` is split across operators by weight with
+ *    **largest-remainder rounding** to whole satoshis. Exact fractional ties
+ *    are broken by the operator declaration order (op1 first), which makes the
+ *    result stable across runs and platforms.
+ *  - Everything left over (largest-remainder remainder and any unallocated
+ *    amount) goes to treasury. A sub-dust treasury remainder is absorbed into
+ *    the miner fee so the settle stays relayable.
+ *
+ * CLI:
+ *   npm run aggregate -- [--attestations <file>] [--fee <sats>] [--epoch <name>]
+ *                         [--pool-value <sats>] [--out <plan.json>]
+ */
+
+import { readFileSync, writeFileSync } from 'node:fs';
+import { isAbsolute, resolve } from 'node:path';
+import { fail, isEntrypoint, parseCli } from './cli.js';
+import { GEN0_LOOP } from './config.js';
+
+export type OperatorRole = 'op1' | 'op2';
+
+export interface Attestation {
+  /** Operator submitting the score. */
+  from: string;
+  /** Operator being scored. */
+  to: string;
+  /** Non-negative integer score. */
+  score: number;
+}
+
+export interface ExcludedAttestation {
+  attestation: Attestation;
+  reason: string;
+}
+
+export interface OperatorWeight {
+  /** Sum of the counted scores for this operator. */
+  sumScores: string;
+  count: number;
+  /** Arithmetic mean of the counted scores. */
+  mean: number;
+}
+
+export interface PayoutPlan {
+  epoch: string;
+  operators: OperatorRole[];
+  poolValueSats: bigint;
+  feeSats: bigint;
+  samSats: bigint;
+  devopsSats: bigint;
+  treasurySats: bigint;
+  roundComplete: boolean;
+  submitters: string[];
+  missingSubmitters: string[];
+  scores: Record<string, number>;
+  weights: Record<string, OperatorWeight>;
+  excluded: ExcludedAttestation[];
+  notes: string[];
+}
+
+export interface AggregateOptions {
+  attestations: Attestation[];
+  /** Default 50 000 (the funded pool UTXO). */
+  poolValueSats?: bigint;
+  /** Default 1 000 sats (comfortably covers the ~633-byte settle). */
+  feeBudgetSats?: bigint;
+  /** Operators in the round; Gen-0 loop is ['op1','op2']. Declaration order is the tie-break. */
+  operators?: readonly OperatorRole[];
+  epoch?: string;
+  /** Outputs below this value are non-standard dust. Default 546 sats (P2PKH). */
+  dustSats?: bigint;
+  /** Required submitters; defaults to every operator. */
+  requiredSubmitters?: readonly string[];
+}
+
+const DEFAULT_POOL_VALUE = 50_000n;
+const DEFAULT_FEE_BUDGET = 1_000n;
+const DEFAULT_DUST = 546n;
+
+function assertNonNegativeInteger(value: unknown, field: string): asserts value is number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`${field} must be a non-negative safe integer, got ${String(value)}`);
+  }
+}
+
+function requireBigInt(value: unknown, field: string): bigint {
+  if (typeof value === 'bigint') return value;
+  if (typeof value === 'string' && /^[0-9]+$/.test(value)) return BigInt(value);
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return BigInt(value);
+  throw new Error(`${field} must be a non-negative integer, got ${String(value)}`);
+}
+
+/**
+ * Split `amount` across weights with largest-remainder rounding.
+ * Ties on the fractional part are resolved by the index order of `weights`
+ * (callers pass operators in declaration order, so op1 wins a tie over op2).
+ */
+export function largestRemainderAllocation(
+  amount: bigint,
+  weights: readonly bigint[],
+): bigint[] {
+  if (amount < 0n) throw new Error('amount must be >= 0');
+  if (weights.some((weight) => weight < 0n)) throw new Error('weights must be >= 0');
+  const total = weights.reduce((sum, weight) => sum + weight, 0n);
+  if (total === 0n) return weights.map(() => 0n);
+  const floors = weights.map((weight) => (amount * weight) / total);
+  const fractions = weights.map((weight) => (amount * weight) % total);
+  let remainder = amount - floors.reduce((sum, value) => sum + value, 0n);
+  const order = weights
+    .map((_, index) => index)
+    .sort((a, b) => {
+      if (fractions[a]! !== fractions[b]!) {
+        return fractions[a]! > fractions[b]! ? -1 : 1;
+      }
+      return a - b;
+    });
+  for (let i = 0; remainder > 0n && i < order.length; i += 1) {
+    const index = order[i]!;
+    floors[index] = floors[index]! + 1n;
+    remainder -= 1n;
+  }
+  return floors;
+}
+
+/** Pure aggregation. See the module header for the rules. */
+export function aggregateScores(options: AggregateOptions): PayoutPlan {
+  const operators = [...(options.operators ?? (['op1', 'op2'] as const))];
+  if (operators.length !== 2 || !operators.includes('op1') || !operators.includes('op2')) {
+    throw new Error("Gen-0 loop aggregation supports exactly the operators ['op1','op2']");
+  }
+  const poolValueSats = options.poolValueSats ?? DEFAULT_POOL_VALUE;
+  const feeBudgetSats = options.feeBudgetSats ?? DEFAULT_FEE_BUDGET;
+  const dustSats = options.dustSats ?? DEFAULT_DUST;
+  const epoch = options.epoch ?? 'unspecified';
+  if (poolValueSats <= 0n) throw new Error('poolValueSats must be positive');
+  if (feeBudgetSats < 0n) throw new Error('feeBudgetSats must be >= 0');
+  if (feeBudgetSats >= poolValueSats) {
+    throw new Error(`feeBudgetSats (${feeBudgetSats}) must be less than the pool value (${poolValueSats})`);
+  }
+  if (dustSats < 0n) throw new Error('dustSats must be >= 0');
+
+  const opSet = new Set<string>(operators);
+  const excluded: ExcludedAttestation[] = [];
+  const counted: Attestation[] = [];
+  const seen = new Set<string>();
+
+  for (const attestation of options.attestations) {
+    if (!attestation || typeof attestation !== 'object') {
+      throw new Error('every attestation must be an object');
+    }
+    const { from, to } = attestation;
+    assertNonNegativeInteger(attestation.score, 'attestation score');
+    if (typeof from !== 'string' || typeof to !== 'string') {
+      throw new Error('attestation from/to must be strings');
+    }
+    if (!opSet.has(from)) {
+      excluded.push({ attestation, reason: `unknown submitter ${from}` });
+      continue;
+    }
+    if (!opSet.has(to)) {
+      excluded.push({ attestation, reason: `unknown subject ${to}` });
+      continue;
+    }
+    if (from === to) {
+      excluded.push({ attestation, reason: 'self-score' });
+      continue;
+    }
+    const key = `${from}->${to}`;
+    if (seen.has(key)) {
+      excluded.push({ attestation, reason: 'duplicate attestation for submitter/subject pair' });
+      continue;
+    }
+    seen.add(key);
+    counted.push({ from, to, score: attestation.score });
+  }
+
+  const requiredSubmitters = [...(options.requiredSubmitters ?? operators)];
+  const submitters = operators.filter((operator) => counted.some((a) => a.from === operator));
+  const missingSubmitters = requiredSubmitters.filter(
+    (operator) => !submitters.includes(operator as OperatorRole),
+  );
+
+  const notes: string[] = [];
+  let roundComplete = missingSubmitters.length === 0;
+  if (!roundComplete) {
+    notes.push(`round excluded: missing submitter(s) ${missingSubmitters.join(', ')}`);
+  }
+
+  const scores: Record<string, number> = {};
+  const weights: Record<string, OperatorWeight> = {};
+  const sums: Record<string, bigint> = {};
+  for (const operator of operators) {
+    const values = counted.filter((a) => a.to === operator).map((a) => a.score);
+    const expected = submitters.length - 1;
+    if (roundComplete && values.length !== expected) {
+      roundComplete = false;
+      notes.push(
+        `round excluded: ${operator} has ${values.length} score(s), expected ${expected} ` +
+          `(one from each other submitter)`,
+      );
+    }
+    const sum = values.reduce((total, value) => total + BigInt(value), 0n);
+    sums[operator] = sum;
+    scores[operator] = values.length === 0 ? 0 : values.reduce((total, value) => total + value, 0) / values.length;
+    weights[operator] = {
+      sumScores: sum.toString(),
+      count: values.length,
+      mean: values.length === 0 ? 0 : values.reduce((total, value) => total + value, 0) / values.length,
+    };
+  }
+
+  const distributable = poolValueSats - feeBudgetSats;
+  const allocations = new Map<string, bigint>(operators.map((operator) => [operator, 0n]));
+
+  if (roundComplete) {
+    const totalWeight = operators.reduce((sum, operator) => sum + sums[operator]!, 0n);
+    if (totalWeight === 0n) {
+      notes.push('all scores are zero: personnel share is empty, treasury receives the distributable amount');
+    } else {
+      const split = largestRemainderAllocation(
+        distributable,
+        operators.map((operator) => sums[operator]!),
+      );
+      operators.forEach((operator, index) => allocations.set(operator, split[index]!));
+    }
+  }
+
+  let samSats = allocations.get('op1') ?? 0n;
+  let devopsSats = allocations.get('op2') ?? 0n;
+  let treasurySats = distributable - samSats - devopsSats;
+  let feeSats = feeBudgetSats;
+
+  // A nonzero sub-dust output is non-standard and would not relay. Member
+  // dust is a hard error (silently not paying someone is worse); treasury dust
+  // is absorbed into the fee, which is already "unallocated" money.
+  for (const [leg, value] of [
+    ['sam', samSats],
+    ['devops', devopsSats],
+  ] as const) {
+    if (value > 0n && value < dustSats) {
+      throw new Error(
+        `${leg} payout ${value} sats is below the ${dustSats}-sat dust limit; ` +
+          'adjust the pool value, fee budget or scores',
+      );
+    }
+  }
+  if (treasurySats > 0n && treasurySats < dustSats) {
+    notes.push(
+      `treasury remainder ${treasurySats} sats is below the ${dustSats}-sat dust limit; ` +
+        'absorbed into the miner fee',
+    );
+    feeSats += treasurySats;
+    treasurySats = 0n;
+  }
+  feeSats = poolValueSats - samSats - devopsSats - treasurySats;
+  if (feeSats < 0n) throw new Error('internal error: negative fee');
+
+  return {
+    epoch,
+    operators,
+    poolValueSats,
+    feeSats,
+    samSats,
+    devopsSats,
+    treasurySats,
+    roundComplete,
+    submitters,
+    missingSubmitters,
+    scores,
+    weights,
+    excluded,
+    notes,
+  };
+}
+
+export interface PlanJson {
+  schema: 1;
+  epoch: string;
+  operators: string[];
+  roundComplete: boolean;
+  submitters: string[];
+  missingSubmitters: string[];
+  scores: Record<string, number>;
+  weights: Record<string, OperatorWeight>;
+  excluded: ExcludedAttestation[];
+  notes: string[];
+  poolValueSats: string;
+  feeSats: string;
+  samSats: string;
+  devopsSats: string;
+  treasurySats: string;
+  sumOutSats: string;
+}
+
+/** Machine-readable plan document (satoshis are decimal strings). */
+export function planToJson(plan: PayoutPlan): PlanJson {
+  const sumOut = plan.samSats + plan.devopsSats + plan.treasurySats;
+  return {
+    schema: 1,
+    epoch: plan.epoch,
+    operators: plan.operators,
+    roundComplete: plan.roundComplete,
+    submitters: plan.submitters,
+    missingSubmitters: plan.missingSubmitters,
+    scores: plan.scores,
+    weights: plan.weights,
+    excluded: plan.excluded,
+    notes: plan.notes,
+    poolValueSats: plan.poolValueSats.toString(),
+    feeSats: plan.feeSats.toString(),
+    samSats: plan.samSats.toString(),
+    devopsSats: plan.devopsSats.toString(),
+    treasurySats: plan.treasurySats.toString(),
+    sumOutSats: sumOut.toString(),
+  };
+}
+
+/** Parse a committed/exported plan document back into bigint form. */
+export function planFromJson(raw: unknown): PayoutPlan {
+  if (!raw || typeof raw !== 'object') throw new Error('plan JSON must be an object');
+  const doc = raw as Record<string, unknown>;
+  const poolValueSats = requireBigInt(doc.poolValueSats, 'poolValueSats');
+  const feeSats = requireBigInt(doc.feeSats, 'feeSats');
+  const samSats = requireBigInt(doc.samSats, 'samSats');
+  const devopsSats = requireBigInt(doc.devopsSats, 'devopsSats');
+  const treasurySats = requireBigInt(doc.treasurySats, 'treasurySats');
+  const total = samSats + devopsSats + treasurySats;
+  if (poolValueSats !== total + feeSats) {
+    throw new Error(
+      `plan does not conserve value: payouts ${total} + fee ${feeSats} != pool ${poolValueSats}`,
+    );
+  }
+  const strArray = (value: unknown): string[] =>
+    Array.isArray(value) ? value.map((entry) => String(entry)) : [];
+  return {
+    epoch: typeof doc.epoch === 'string' ? doc.epoch : 'unspecified',
+    operators: strArray(doc.operators) as OperatorRole[],
+    poolValueSats,
+    feeSats,
+    samSats,
+    devopsSats,
+    treasurySats,
+    roundComplete: doc.roundComplete === true,
+    submitters: strArray(doc.submitters),
+    missingSubmitters: strArray(doc.missingSubmitters),
+    scores: (doc.scores as Record<string, number>) ?? {},
+    weights: (doc.weights as Record<string, OperatorWeight>) ?? {},
+    excluded: (doc.excluded as ExcludedAttestation[]) ?? [],
+    notes: strArray(doc.notes),
+  };
+}
+
+/** Attestations file shape: `{ epoch?, attestations: [...] }` or a bare array. */
+export function loadAttestationsFile(path: string | URL): {
+  epoch?: string;
+  attestations: Attestation[];
+} {
+  const raw = JSON.parse(readFileSync(path, 'utf8')) as unknown;
+  if (Array.isArray(raw)) return { attestations: raw as Attestation[] };
+  if (!raw || typeof raw !== 'object') throw new Error('attestations file must be an object or array');
+  const doc = raw as Record<string, unknown>;
+  if (!Array.isArray(doc.attestations)) {
+    throw new Error('attestations file must contain an `attestations` array');
+  }
+  return {
+    epoch: typeof doc.epoch === 'string' ? doc.epoch : undefined,
+    attestations: doc.attestations as Attestation[],
+  };
+}
+
+export const DEFAULT_ATTESTATIONS_PATH = new URL(
+  '../../docs/loop/attestations.gen0.json',
+  import.meta.url,
+);
+
+const USAGE = `
+M12 loop — deterministic payout aggregation
+
+  npm run aggregate -- [options]
+
+Options:
+  --attestations <file>   score attestations (default docs/loop/attestations.gen0.json)
+  --fee <sats>            fee budget, default 1000
+  --pool-value <sats>     pool value, default 50000
+  --epoch <name>          round label
+  --out <file>            also write the plan JSON to this path
+  --help
+
+Prints the plan JSON to stdout. No network, no keys, no broadcasting.
+`.trim();
+
+function main(argv: string[]): void {
+  let cli: Record<string, string | boolean>;
+  try {
+    cli = parseCli(argv, ['help']);
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error), USAGE);
+  }
+  if (cli.help) {
+    console.log(USAGE);
+    return;
+  }
+  const attestationsPath =
+    typeof cli.attestations === 'string' ? resolve(cli.attestations) : DEFAULT_ATTESTATIONS_PATH;
+  const loaded = loadAttestationsFile(attestationsPath);
+  const plan = aggregateScores({
+    attestations: loaded.attestations,
+    epoch: typeof cli.epoch === 'string' ? cli.epoch : loaded.epoch,
+    feeBudgetSats: typeof cli.fee === 'string' ? BigInt(cli.fee) : undefined,
+    poolValueSats:
+      typeof cli['pool-value'] === 'string' ? BigInt(cli['pool-value']) : GEN0_LOOP.utxo.valueSatoshis,
+  });
+  const doc = planToJson(plan);
+  const json = `${JSON.stringify(doc, null, 2)}\n`;
+  if (typeof cli.out === 'string') {
+    const outPath = isAbsolute(cli.out) ? cli.out : resolve(cli.out);
+    writeFileSync(outPath, json);
+    console.error(`plan written to ${outPath}`);
+  }
+  console.error(
+    `round ${plan.epoch}: complete=${plan.roundComplete} ` +
+      `sam=${plan.samSats} devops=${plan.devopsSats} treasury=${plan.treasurySats} fee=${plan.feeSats}`,
+  );
+  process.stdout.write(json);
+}
+
+if (isEntrypoint(import.meta.url)) {
+  main(process.argv.slice(2));
+}

@@ -1,0 +1,542 @@
+/**
+ * Offline transaction primitives for the synthetic-week settlement loop.
+ *
+ * Everything here is pure/offline: composing the spend, computing the
+ * SIGHASH_ALL|UTXOS|FORKID (0x61) preimage, signing/verifying one input and
+ * evaluating the finished transaction with the BCH 2026 VM. No network calls
+ * and no private-key logging.
+ *
+ * The pool spend is a P2SH20 unlock of
+ *   spend(sig s1, sig s2, sig s3, bool a1, bool a2, bool a3, bool carryOver)
+ * with a1 = true, a2 = true, a3 = false, carryOver = false. CashScript pushes
+ * arguments right-to-left, so the scriptSig is
+ *   <carryOver> <a3> <a2> <a1> <s3> <s2> <s1> <redeemScript>
+ * which the placeholder variant encodes with empty signature pushes.
+ */
+
+import { utils } from 'cashscript';
+import {
+  binToHex,
+  decodeTransaction,
+  encodeTransaction,
+  encodeCashAddress,
+  generateSigningSerializationBch,
+  hashTransaction,
+  hash256,
+  hexToBin,
+  secp256k1,
+  createVirtualMachineBch2026,
+  type Output,
+  type TransactionCommon,
+} from '@bitauth/libauth';
+import { hash160ToP2pkhLock, whitelistedP2pkhHash160s, type LoopConfig, type LoopUtxo } from './config.js';
+import type { PayoutPlan } from './aggregate.js';
+
+/** SIGHASH_ALL (0x01) | SIGHASH_UTXOS (0x20) | SIGHASH_FORKID (0x40). */
+export const SIGHASH_ALL_UTXOS_FORKID = 0x61;
+/** Non-final sequence: locktime is enforced, BIP65 CLTV is active. */
+export const NON_FINAL_SEQUENCE = 0xfffffffe;
+export const SCHNORR_SIGNATURE_LENGTH = 64;
+export const SIGNATURE_WITH_SIGHASH_LENGTH = 65;
+
+const EMPTY = new Uint8Array(0);
+
+/** Gen-0 settle always presents op1 + op2 and does not carry over. */
+export const SETTLE_SELECTION = {
+  a1: true,
+  a2: true,
+  a3: false,
+  carryOver: false,
+} as const;
+
+export interface SpendSelection {
+  a1: boolean;
+  a2: boolean;
+  a3: boolean;
+  carryOver: boolean;
+}
+
+/** Build the P2SH20 unlocking bytecode (scriptSig) for this spend. */
+export function encodeUnlockScript(
+  redeemScriptHex: string,
+  sigs: readonly [Uint8Array, Uint8Array, Uint8Array],
+  selection: SpendSelection = SETTLE_SELECTION,
+): Uint8Array {
+  const args = [
+    sigs[0],
+    sigs[1],
+    sigs[2],
+    utils.encodeBool(selection.a1),
+    utils.encodeBool(selection.a2),
+    utils.encodeBool(selection.a3),
+    utils.encodeBool(selection.carryOver),
+  ];
+  // CashScript pushes the arguments in reverse ABI order, then the redeem script.
+  return utils.scriptToBytecode([...args.reverse(), hexToBin(redeemScriptHex)]);
+}
+
+/** The unsigned spend carries empty placeholder signatures. */
+export function placeholderUnlockScript(config: LoopConfig): Uint8Array {
+  return encodeUnlockScript(config.redeemScriptHex, [EMPTY, EMPTY, EMPTY]);
+}
+
+export interface PlanOutput extends Output {
+  leg: 'sam' | 'devops' | 'treasury';
+}
+
+/**
+ * Payout outputs derived from the plan: Sam, devops, treasury, in that order.
+ * Zero-value legs are omitted (a 0-sat P2PKH output is dust/non-standard).
+ */
+export function planOutputs(config: LoopConfig, plan: PayoutPlan): PlanOutput[] {
+  const legs: Array<{ leg: PlanOutput['leg']; amount: bigint; hash160Hex: string }> = [
+    { leg: 'sam', amount: plan.samSats, hash160Hex: config.payout.sam.hash160Hex },
+    { leg: 'devops', amount: plan.devopsSats, hash160Hex: config.payout.devops.hash160Hex },
+    { leg: 'treasury', amount: plan.treasurySats, hash160Hex: config.payout.treasury.hash160Hex },
+  ];
+  const outputs = legs
+    .filter((entry) => entry.amount > 0n)
+    .map((entry) => ({
+      leg: entry.leg,
+      lockingBytecode: hash160ToP2pkhLock(entry.hash160Hex),
+      valueSatoshis: entry.amount,
+    }));
+  if (outputs.length === 0) {
+    throw new Error('plan produces no outputs (all payout legs are zero)');
+  }
+  return outputs;
+}
+
+export interface ComposeInputOverride {
+  utxo: LoopUtxo;
+  unlockingBytecode?: Uint8Array;
+}
+
+/** Overrides exist for negative tests; the CLI never uses them. */
+export interface ComposeOverrides {
+  inputs?: ComposeInputOverride[];
+  outputs?: Output[];
+}
+
+/**
+ * Compose the settlement transaction: one pool input, pinned non-final
+ * sequence and locktime, plan outputs. Returns raw hex.
+ */
+export function composeSettlementTx(
+  config: LoopConfig,
+  plan: PayoutPlan,
+  overrides: ComposeOverrides = {},
+): string {
+  const inputs = overrides.inputs ?? [
+    { utxo: config.utxo, unlockingBytecode: placeholderUnlockScript(config) },
+  ];
+  const outputs = overrides.outputs ?? planOutputs(config, plan);
+  if (outputs.length === 0) throw new Error('a settlement needs at least one output');
+
+  const transaction: TransactionCommon = {
+    version: 2,
+    locktime: Number(config.windowOpenHeight),
+    inputs: inputs.map((input) => {
+      const isPool =
+        input.utxo.txid === config.utxo.txid && input.utxo.vout === config.utxo.vout;
+      return {
+        outpointTransactionHash: hexToBin(input.utxo.txid),
+        outpointIndex: input.utxo.vout,
+        sequenceNumber: NON_FINAL_SEQUENCE,
+        unlockingBytecode:
+          input.unlockingBytecode ?? (isPool ? placeholderUnlockScript(config) : EMPTY),
+      };
+    }),
+    outputs: outputs.map((output) => ({
+      lockingBytecode: output.lockingBytecode,
+      valueSatoshis: output.valueSatoshis,
+      ...(output.token ? { token: output.token } : {}),
+    })),
+  };
+  return binToHex(encodeTransaction(transaction));
+}
+
+export function decodeSettlementTx(txHex: string): TransactionCommon {
+  const clean = txHex.trim().replace(/^0x/i, '');
+  if (!/^[0-9a-fA-F]+$/.test(clean) || clean.length % 2 !== 0) {
+    throw new Error('transaction hex is not valid hex');
+  }
+  const decoded = decodeTransaction(hexToBin(clean));
+  if (typeof decoded === 'string') throw new Error(`could not decode transaction: ${decoded}`);
+  return decoded;
+}
+
+export type ScriptType = 'p2pkh' | 'p2sh20' | 'other';
+
+export interface ScriptSummary {
+  scriptType: ScriptType;
+  hash160Hex?: string;
+  address?: string;
+}
+
+/** Classify a locking script and derive its mainnet cash address when standard. */
+export function summarizeLockingBytecode(lockingBytecode: Uint8Array): ScriptSummary {
+  const hex = binToHex(lockingBytecode);
+  if (lockingBytecode.length === 25 && hex.startsWith('76a914') && hex.endsWith('88ac')) {
+    const hash160Hex = hex.slice(6, 46);
+    const encoded = encodeCashAddress({
+      prefix: 'bitcoincash',
+      type: 'p2pkh',
+      payload: hexToBin(hash160Hex),
+    });
+    return {
+      scriptType: 'p2pkh',
+      hash160Hex,
+      address: typeof encoded === 'string' ? undefined : encoded.address,
+    };
+  }
+  if (lockingBytecode.length === 23 && hex.startsWith('a914') && hex.endsWith('87')) {
+    const hash160Hex = hex.slice(4, 44);
+    const encoded = encodeCashAddress({
+      prefix: 'bitcoincash',
+      type: 'p2sh',
+      payload: hexToBin(hash160Hex),
+    });
+    return {
+      scriptType: 'p2sh20',
+      hash160Hex,
+      address: typeof encoded === 'string' ? undefined : encoded.address,
+    };
+  }
+  return { scriptType: 'other' };
+}
+
+export interface OutputSummary extends ScriptSummary {
+  index: number;
+  valueSats: bigint;
+  lockingBytecodeHex: string;
+  tokenCategoryHex?: string;
+}
+
+export function summarizeOutputs(tx: TransactionCommon): OutputSummary[] {
+  return tx.outputs.map((output, index) => {
+    const script = summarizeLockingBytecode(output.lockingBytecode);
+    return {
+      index,
+      valueSats: output.valueSatoshis,
+      lockingBytecodeHex: binToHex(output.lockingBytecode),
+      tokenCategoryHex: output.token ? binToHex(output.token.category) : undefined,
+      ...script,
+    };
+  });
+}
+
+function endsWith(haystack: Uint8Array, needle: Uint8Array): boolean {
+  if (needle.length === 0 || haystack.length < needle.length) return false;
+  const offset = haystack.length - needle.length;
+  for (let i = 0; i < needle.length; i += 1) {
+    if (haystack[offset + i] !== needle[i]) return false;
+  }
+  return true;
+}
+
+export interface SettlementValidation {
+  tx: TransactionCommon;
+  sumInSats: bigint;
+  sumOutSats: bigint;
+  feeSats: bigint;
+  outputs: OutputSummary[];
+}
+
+/**
+ * Validate the settlement layout against the deployed contract's rules without
+ * touching the network:
+ *  - exactly one input, and it is the configured pool UTXO
+ *  - pinned locktime == window open height, non-final sequence
+ *  - no token-bearing input/output
+ *  - every output is a whitelisted member/treasury P2PKH
+ *  - 0 <= sumIn - sumOut <= feeCeiling
+ *  - when `plan` is given: exact payout legs and fee
+ * Throws on any violation.
+ */
+export function validateSettlementTx(
+  txHex: string,
+  config: LoopConfig,
+  plan?: PayoutPlan,
+): SettlementValidation {
+  const tx = decodeSettlementTx(txHex);
+  if (tx.inputs.length !== 1) {
+    throw new Error(`settlement must have exactly 1 input (the pool), got ${tx.inputs.length}`);
+  }
+  const input = tx.inputs[0]!;
+  const outpointTxid = binToHex(input.outpointTransactionHash);
+  if (outpointTxid !== config.utxo.txid || input.outpointIndex !== config.utxo.vout) {
+    throw new Error(
+      `settlement input is ${outpointTxid}:${input.outpointIndex}, ` +
+        `expected pool UTXO ${config.utxo.txid}:${config.utxo.vout}`,
+    );
+  }
+  if (tx.locktime !== Number(config.windowOpenHeight)) {
+    throw new Error(
+      `settlement locktime is ${tx.locktime}, expected ${config.windowOpenHeight} ` +
+        '(windowStart + window)',
+    );
+  }
+  if (input.sequenceNumber !== NON_FINAL_SEQUENCE) {
+    throw new Error(
+      `settlement input sequence is ${input.sequenceNumber}, expected ${NON_FINAL_SEQUENCE} ` +
+        '(non-final so BIP65 locktime is enforced)',
+    );
+  }
+
+  const redeem = hexToBin(config.redeemScriptHex);
+  if (!endsWith(input.unlockingBytecode, redeem)) {
+    throw new Error('settlement input scriptSig does not end with this pool redeem script');
+  }
+
+  if (tx.outputs.length === 0) throw new Error('settlement must have at least one output');
+  if (tx.outputs.length > 3) {
+    throw new Error(`settlement has ${tx.outputs.length} outputs; expected at most 3`);
+  }
+  const whitelist = whitelistedP2pkhHash160s(config);
+  const outputs = summarizeOutputs(tx);
+  let sumOutSats = 0n;
+  for (const output of outputs) {
+    if (output.tokenCategoryHex) {
+      throw new Error(`output ${output.index} carries token category ${output.tokenCategoryHex}`);
+    }
+    if (output.scriptType !== 'p2pkh' || !output.hash160Hex) {
+      throw new Error(
+        `output ${output.index} locking bytecode ${output.lockingBytecodeHex} is not a P2PKH`,
+      );
+    }
+    if (!whitelist.has(output.hash160Hex)) {
+      throw new Error(
+        `output ${output.index} pays unauthorized hash160 ${output.hash160Hex} ` +
+          '(only the embedded operators and treasury are whitelisted)',
+      );
+    }
+    sumOutSats += output.valueSats;
+  }
+
+  const sumInSats = config.utxo.valueSatoshis;
+  const feeSats = sumInSats - sumOutSats;
+  if (feeSats < 0n) {
+    throw new Error(`outputs (${sumOutSats}) exceed the pool input (${sumInSats})`);
+  }
+  if (feeSats > config.feeCeilingSats) {
+    throw new Error(
+      `fee ${feeSats} sats exceeds the contract fee ceiling ${config.feeCeilingSats}`,
+    );
+  }
+
+  if (plan) {
+    if (plan.poolValueSats !== sumInSats) {
+      throw new Error(`plan pool value ${plan.poolValueSats} != input ${sumInSats}`);
+    }
+    if (feeSats !== plan.feeSats) {
+      throw new Error(`settlement fee ${feeSats} != plan fee ${plan.feeSats}`);
+    }
+    const expectedPayout = plan.samSats + plan.devopsSats + plan.treasurySats;
+    if (sumOutSats !== expectedPayout) {
+      throw new Error(`settlement pays ${sumOutSats} sats but the plan pays ${expectedPayout}`);
+    }
+    const expectedLegs = planOutputs(config, plan);
+    if (expectedLegs.length !== outputs.length) {
+      throw new Error(
+        `settlement has ${outputs.length} outputs, plan expects ${expectedLegs.length}`,
+      );
+    }
+    for (let i = 0; i < expectedLegs.length; i += 1) {
+      const expected = expectedLegs[i]!;
+      const actual = outputs[i]!;
+      const expectedLock = binToHex(expected.lockingBytecode);
+      if (actual.lockingBytecodeHex !== expectedLock || actual.valueSats !== expected.valueSatoshis) {
+        throw new Error(
+          `output ${i} is ${actual.valueSats} sats to ${actual.address ?? actual.lockingBytecodeHex}, ` +
+            `plan says ${expected.valueSatoshis} sats to a ${expected.leg} P2PKH`,
+        );
+      }
+    }
+  }
+
+  return { tx, sumInSats, sumOutSats, feeSats, outputs };
+}
+
+function sourceOutputs(config: LoopConfig) {
+  return [
+    {
+      lockingBytecode: hexToBin(config.lockingBytecodeHex),
+      valueSatoshis: config.utxo.valueSatoshis,
+    },
+  ];
+}
+
+/** SIGHASH_ALL|UTXOS|FORKID hash the signer must commit to. */
+export function settlementSighash(tx: TransactionCommon, config: LoopConfig): Uint8Array {
+  const preimage = generateSigningSerializationBch(
+    { inputIndex: 0, sourceOutputs: sourceOutputs(config), transaction: tx },
+    {
+      coveredBytecode: hexToBin(config.redeemScriptHex),
+      signingSerializationType: Uint8Array.from([SIGHASH_ALL_UTXOS_FORKID]),
+    },
+  );
+  return hash256(preimage);
+}
+
+/**
+ * Sign the settlement input with a throwaway or real private key.
+ * Refuses to sign unless the key is the embedded key for `role`, so a wallet
+ * mix-up cannot produce a signature the contract will reject after broadcast.
+ * The private key is never included in an error message or return value.
+ */
+export function signSettlementForRole(
+  config: LoopConfig,
+  txHex: string,
+  privateKey: Uint8Array,
+  role: 'op1' | 'op2' | 'op3',
+): Uint8Array {
+  const { tx } = validateSettlementTx(txHex, config);
+  const publicKey = secp256k1.derivePublicKeyCompressed(privateKey);
+  if (typeof publicKey === 'string') throw new Error('private key is invalid');
+  const expected = config.params[role];
+  if (binToHex(publicKey) !== binToHex(expected)) {
+    throw new Error(
+      `wallet key is not the embedded ${role} key; refusing to sign ` +
+        '(check --key / the wallet name)',
+    );
+  }
+  const signature = secp256k1.signMessageHashSchnorr(privateKey, settlementSighash(tx, config));
+  if (typeof signature === 'string') throw new Error(`signing failed: ${signature}`);
+  if (signature.length !== SCHNORR_SIGNATURE_LENGTH) {
+    throw new Error(`unexpected Schnorr signature length ${signature.length}`);
+  }
+  return Uint8Array.from([...signature, SIGHASH_ALL_UTXOS_FORKID]);
+}
+
+/** Verify a 65-byte signature-with-sighash against a role's embedded pubkey. */
+export function verifySignatureForRole(
+  config: LoopConfig,
+  tx: TransactionCommon,
+  signatureWithSighash: Uint8Array,
+  role: 'op1' | 'op2' | 'op3',
+): boolean {
+  if (signatureWithSighash.length !== SIGNATURE_WITH_SIGHASH_LENGTH) return false;
+  if (signatureWithSighash[signatureWithSighash.length - 1] !== SIGHASH_ALL_UTXOS_FORKID) {
+    return false;
+  }
+  const signature = signatureWithSighash.slice(0, SCHNORR_SIGNATURE_LENGTH);
+  return secp256k1.verifySignatureSchnorr(
+    signature,
+    config.params[role],
+    settlementSighash(tx, config),
+  );
+}
+
+/** Evaluate the finished transaction with the BCH 2026 VM (offline). */
+export function evaluateSettlementVm(tx: TransactionCommon, config: LoopConfig): string | undefined {
+  const vm = createVirtualMachineBch2026(false);
+  const state = vm.evaluate({
+    transaction: tx,
+    sourceOutputs: sourceOutputs(config),
+    inputIndex: 0,
+  } as never);
+  return (state as { error?: string }).error;
+}
+
+export interface CombineResult {
+  txHex: string;
+  txid: string;
+  sizeBytes: number;
+  validation: SettlementValidation;
+}
+
+/**
+ * Fill the two 65-byte signatures into the spend (sig1 = op1, sig2 = op2),
+ * produce the final transaction and verify it locally with the VM.
+ *
+ * The signature bytes cannot be swapped: each is checked against its role's
+ * embedded pubkey before the transaction is assembled.
+ */
+export function combineSettlement(
+  config: LoopConfig,
+  unsignedTxHex: string,
+  sig1Hex: string,
+  sig2Hex: string,
+  plan?: PayoutPlan,
+): CombineResult {
+  const { tx } = validateSettlementTx(unsignedTxHex, config, plan);
+  const sig1 = parseSignature(sig1Hex, 'sig1');
+  const sig2 = parseSignature(sig2Hex, 'sig2');
+  if (!verifySignatureForRole(config, tx, sig1, 'op1')) {
+    throw new Error('sig1 is not a valid op1 (Sam) signature for this transaction');
+  }
+  if (!verifySignatureForRole(config, tx, sig2, 'op2')) {
+    throw new Error('sig2 is not a valid op2 (devops) signature for this transaction');
+  }
+
+  const unlockingBytecode = encodeUnlockScript(config.redeemScriptHex, [sig1, sig2, EMPTY]);
+  const finalTx: TransactionCommon = {
+    ...tx,
+    inputs: tx.inputs.map((input, index) =>
+      index === 0 ? { ...input, unlockingBytecode } : input,
+    ),
+  };
+  const txHex = binToHex(encodeTransaction(finalTx));
+  const validation = validateSettlementTx(txHex, config, plan);
+  const vmError = evaluateSettlementVm(finalTx, config);
+  if (vmError) {
+    throw new Error(`combined transaction fails BCH VM evaluation: ${vmError}`);
+  }
+  const encoded = hexToBin(txHex);
+  return {
+    txHex,
+    txid: hashTransaction(encoded),
+    sizeBytes: encoded.length,
+    validation,
+  };
+}
+
+function parseSignature(hex: string, label: string): Uint8Array {
+  const clean = hex.trim().replace(/^0x/i, '');
+  if (!/^[0-9a-fA-F]+$/.test(clean) || clean.length % 2 !== 0) {
+    throw new Error(`${label} is not valid hex`);
+  }
+  const bytes = hexToBin(clean);
+  if (bytes.length !== SIGNATURE_WITH_SIGHASH_LENGTH) {
+    throw new Error(
+      `${label} must be ${SIGNATURE_WITH_SIGHASH_LENGTH} bytes (64-byte Schnorr + sighash), ` +
+        `got ${bytes.length}`,
+    );
+  }
+  if (bytes[bytes.length - 1] !== SIGHASH_ALL_UTXOS_FORKID) {
+    throw new Error(
+      `${label} trailing sighash byte is 0x${bytes[bytes.length - 1]!.toString(16)}, expected 0x61`,
+    );
+  }
+  return bytes;
+}
+
+/**
+ * Exact final size: both real signatures are 65-byte Schnorr pushes (+1 byte
+ * push opcode each), replacing the 1-byte empty placeholder pushes.
+ */
+export function estimateFinalTxSize(config: LoopConfig, txHex: string): number {
+  const tx = decodeSettlementTx(txHex);
+  const dummy = (): Uint8Array => {
+    const sig = new Uint8Array(SIGNATURE_WITH_SIGHASH_LENGTH);
+    sig[sig.length - 1] = SIGHASH_ALL_UTXOS_FORKID;
+    return sig;
+  };
+  const withSigs: TransactionCommon = {
+    ...tx,
+    inputs: tx.inputs.map((input, index) =>
+      index === 0
+        ? {
+            ...input,
+            unlockingBytecode: encodeUnlockScript(config.redeemScriptHex, [
+              dummy(),
+              dummy(),
+              EMPTY,
+            ]),
+          }
+        : input,
+    ),
+  };
+  return encodeTransaction(withSigs).length;
+}
