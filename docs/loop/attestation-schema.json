@@ -1,0 +1,23 @@
+{
+  "schema": "m12/pool-weekly-attestation/1",
+  "note": "Signed weekly score attestation exchanged between operators. Each operator signs one per epoch for each other active operator. Exclude self-scores and non-submitters in aggregation (deterministic).",
+  "fields": {
+    "epoch": { "type": "int", "description": "Unlock height (windowStart + window) this attestation applies to" },
+    "from": { "type": "pubkey-hex", "description": "Signing operator's embedded compressed pubkey" },
+    "to": { "type": "pubkey-hex", "description": "Rated operator's embedded compressed pubkey" },
+    "score": { "type": "int", "min": 0, "max": 100, "description": "Service-quality score for the period" },
+    "metrics": {
+      "type": "object",
+      "description": "Optional underlying numbers used to justify the score (default criteria)",
+      "properties": {
+        "uptimeHours": { "type": "number", "description": "hours node reachable in epoch" },
+        "epochHours": { "type": "number", "description": "length of epoch in hours" },
+        "successRate": { "type": "number", "min": 0, "max": 1, "description": "pin-service successful response fraction" },
+        "notes": { "type": "string" }
+      }
+    },
+    "ts": { "type": "iso8601", "description": "signing time" },
+    "sig": { "type": "msg-signature", "description": "Signature over the canonical JSON (excluding sig field) with the operator key (msg-verify compatible)" }
+  },
+  "defaultScore": 100
+}
