@@ -140,15 +140,15 @@ Extends `docs/loop/attestation-schema.json` (schema `m12/pool-weekly-attestation
   rebuild, no consumer/contract changes.
 - Ongoing probe cost: mesh logs are free; T2 fetches are bandwidth-only; T3 is a hash round-trip.
 
-## 9. Open questions (for Chris / evolution)
+## 9. Open questions (answered as we go — defaults adopted 2026-12-15, Chris approved turn dc94e197)
 
-1. **k** (canaries sampled per node per epoch) — default 3? More = tighter estimate, more probe traffic.
-2. **Weights** 50/30/15/5 — right balance? (Integrity-heavy by design.)
-3. **hasBlock proof shape** — `sha256(nonce || concat(blocks))` vs per-block Merkle proof? Simple concat suffices for ≤2-block canaries.
-4. **Mirror-lag grace**: a canary sampled before mirror propagation completes would false-negative; propose: canary eligible for sampling only after both nodes' getPinStatus report pinned (manifest records eligibility per node).
-5. **Chris as op3 scorer** (mean-of-2 per subject): agreed in principle, activation is his call — zero redeploy.
-6. Score publication: keep everything off-chain (attestations + daily logs) — settle tx carries only the aggregate split. Confirm.
-7. **Real-file sampling mix** (from §4): should scoring supplement canaries with random samples from the node's public `getPins` inventory (T2-only, verified by CID hash)? If yes, what ratio (e.g. 3 canaries + 1 real file per epoch)?
+1. **k** (canaries sampled per node per epoch): **default 3.** Revisit after epoch 2 if estimates look noisy.
+2. **Weights** 50/30/15/5: **adopted as listed** (integrity-heavy by design).
+3. **hasBlock proof shape**: **`sha256(nonce || concat(blocks))`** — simple concat suffices for 1–2-block canaries; Merkle deferred until files exceed a few blocks.
+4. **Mirror-lag grace**: **canary eligible for sampling only after both nodes' getPinStatus report pinned**; manifest records eligibility per node per epoch.
+5. **Chris as op3 scorer**: agreed in principle; activation is Chris's call, parked (zero redeploy when flipped).
+6. **Score publication**: **all off-chain** — attestations + daily logs; the settle tx carries only the aggregate split.
+7. **Real-file sampling mix**: **deferred** — canary-only through epoch 2; revisit once the plaintext-fetch step for T3 proofs on arbitrary files exists.
 
 ## 10. Definition of done (for the v2 scoring system)
 
