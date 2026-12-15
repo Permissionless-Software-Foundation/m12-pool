@@ -71,9 +71,24 @@ getPins, pinClaim, getPaymentAddress, getPinStatus, getPinByPayment, getPinByCla
 - Future generalization: same RPC pattern can later serve arbitrary-CID possession checks
   where the scorer holds (or can fetch once from any provider) the content.
 
-## 4. Canary manifest (privacy + anti-gaming)
+## 4. Canary manifest (control + anti-gaming)
 
-We cannot (and must not) enumerate user files. Instead:
+On this network everything is public — CIDs are embedded on-chain in claim OP_RETURNs, the
+pin inventory is queryable via the `getPins` RPC, and all content is publicly retrievable via
+bitswap. There is no user/private distinction to protect. Canaries exist for three purely
+practical reasons:
+
+1. **Proof verification requires known plaintext.** The `hasBlock` proof
+   (`sha256(nonce || concat(blocks))`, §3 T3) can only be verified by a scorer that holds the
+   exact block bytes. Canary contents are scorer-owned and cached locally, so verification is
+   immediate and offline.
+2. **Stability — no false negatives from third-party churn.** A user file can be unpinned or
+   deleted by its owner at any moment; sampling it would penalize the node being scored for a
+   correctly-executed expiry. Canary lifecycle is controlled by the scorer for the whole epoch.
+3. **Bounded, uniform probe cost.** Known sizes (64–256 KB, 1–2 blocks) keep T2 fetches and
+   T3 proofs consistent across nodes and epochs; arbitrary files vary from KBs to GBs.
+
+Mechanics:
 
 - A small **canary set** (6–8 files, 64–256 KB each) pinned through the **real service path**:
   upload to stager → pin-claim (paid) → mirror propagates to both operators. This exercises
@@ -81,6 +96,11 @@ We cannot (and must not) enumerate user files. Instead:
 - Manifest (CIDs, sizes, epoch) published per epoch; contents cached by each scorer.
 - Each scorer samples **k random canaries per target node per epoch** (default k = 3) and runs
   T2 (+T3 when live) on each sample.
+- **Supplemental real-file sampling (open question):** because all content is public, the T2
+  bitswap fetch verifies retrieval of ANY CID (CID-hash validation needs no prior plaintext).
+  The mix can therefore include occasional random samples from the node's publicly-listed pin
+  inventory (`getPins`) for representativeness — T3 possession proofs on those require the
+  scorer to fetch plaintext once from any provider first (future enhancement).
 - **Anti-gaming:** sampling is random per epoch, so an operator must keep *everything* pinned,
   not just recently-probed files; probe history accumulates across epochs.
 - Rotation: canary set refreshed monthly (old canaries stay in history; unpinned old canaries
@@ -128,6 +148,7 @@ Extends `docs/loop/attestation-schema.json` (schema `m12/pool-weekly-attestation
 4. **Mirror-lag grace**: a canary sampled before mirror propagation completes would false-negative; propose: canary eligible for sampling only after both nodes' getPinStatus report pinned (manifest records eligibility per node).
 5. **Chris as op3 scorer** (mean-of-2 per subject): agreed in principle, activation is his call — zero redeploy.
 6. Score publication: keep everything off-chain (attestations + daily logs) — settle tx carries only the aggregate split. Confirm.
+7. **Real-file sampling mix** (from §4): should scoring supplement canaries with random samples from the node's public `getPins` inventory (T2-only, verified by CID hash)? If yes, what ratio (e.g. 3 canaries + 1 real file per epoch)?
 
 ## 10. Definition of done (for the v2 scoring system)
 
