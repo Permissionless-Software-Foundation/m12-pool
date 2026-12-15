@@ -1,0 +1,44 @@
+{
+  "schema": "m12/canary-manifest/1",
+  "epoch": "canary-2026-12-15",
+  "createdAt": "2026-12-15T21:03:27.471Z",
+  "note": "Plan only — no upload, no claim, no spend. CIDs stay null until `npm run canary -- --execute <plan> --allow-spend` uploads and pins each file.",
+  "canaries": [
+    {
+      "name": "canary-2026-12-15-01.bin",
+      "sizeBytes": 65536,
+      "cid": null,
+      "eligibility": {}
+    },
+    {
+      "name": "canary-2026-12-15-02.bin",
+      "sizeBytes": 98304,
+      "cid": null,
+      "eligibility": {}
+    },
+    {
+      "name": "canary-2026-12-15-03.bin",
+      "sizeBytes": 131072,
+      "cid": null,
+      "eligibility": {}
+    },
+    {
+      "name": "canary-2026-12-15-04.bin",
+      "sizeBytes": 163840,
+      "cid": null,
+      "eligibility": {}
+    },
+    {
+      "name": "canary-2026-12-15-05.bin",
+      "sizeBytes": 196608,
+      "cid": null,
+      "eligibility": {}
+    },
+    {
+      "name": "canary-2026-12-15-06.bin",
+      "sizeBytes": 262144,
+      "cid": null,
+      "eligibility": {}
+    }
+  ]
+}

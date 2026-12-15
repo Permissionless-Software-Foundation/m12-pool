@@ -55,7 +55,7 @@ npm install          # cashscript 0.14.0 + cashc 0.14.0, vitest
 npm run compile      # M12Pool.cash -> src/contracts/artifacts/M12Pool.json
 npm run address -- --treasury <40-hex> --window-start <height> --current-height <height>
 npm run typecheck    # tsc --noEmit
-npm test             # 74 tests: 42 contract + 32 loop, VM-evaluated where relevant
+npm test             # 157 tests: 42 contract + 115 loop, VM-evaluated where relevant
 ```
 
 `npm run address` has **no placeholder fallback**: `treasury`, `windowStart` and
@@ -110,6 +110,15 @@ The Gen-0 contract is deployed and funded with a single 50 000-sat UTXO. The
 `src/loop/` harness composes, signs (one operator leg per machine) and verifies
 the settle. **Nothing is broadcast without an explicit `--broadcast` flag.**
 
+Scores may be attested with schema v2 metrics (`docs/loop/attestation-schema.json`,
+`m12/pool-weekly-attestation/2`): a deterministic composite of pin integrity
+(T2 provider-restricted bitswap fetch), availability (T0 mesh receipts), service
+probes (T1) and self-report consistency. `npm run measure` computes the metrics
+and composite; `npm run aggregate` still consumes the integer `score` only, but
+soft-warns when a score is more than 2 points off its own metrics. Canaries are
+planned offline with `npm run canary -- --plan`; the paid claim path requires
+`--execute --allow-spend`. Tests are fully offline: no keys, no network, no spend.
+
 ```bash
 npm run aggregate            # score attestations -> payout plan JSON (stdout)
 npm run build                # plan -> out/loop/unsigned-tx.hex + out/loop/plan.json
@@ -120,6 +129,11 @@ npm run combine -- --tx-file out/loop/unsigned-tx.hex \
 npm run combine -- --tx-file out/loop/unsigned-tx.hex \
   --sig1 <hex> --sig2 <hex> --broadcast                   # EXPLICIT broadcast
 npm run verify -- --txid <txid>                           # read-only on-chain check
+
+# pin-integrity scoring v2 (off-chain; see docs/loop/measure.md)
+npm run canary -- --plan --out docs/loop/canary-manifest.json  # offline plan, no spend
+npm run measure -- --target <cashAddress> --rpc <peerId> \
+  --manifest docs/loop/canary-manifest.json --receipts-log <log> --rest-url <url>
 ```
 
 Default flow and acceptance round (scores `[100, 100]`):
