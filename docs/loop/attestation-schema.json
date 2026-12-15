@@ -1,23 +1,111 @@
 {
-  "schema": "m12/pool-weekly-attestation/1",
-  "note": "Signed weekly score attestation exchanged between operators. Each operator signs one per epoch for each other active operator. Exclude self-scores and non-submitters in aggregation (deterministic).",
+  "schema": "m12/pool-weekly-attestation/2",
+  "note": "Signed weekly score attestation exchanged between operators (schema v2, pin-integrity scoring). Each operator signs one per epoch for each other active operator. `metrics` is the signed source of truth; `score` is the integer composite derived from it. Anyone can recompute `score` from `metrics` (see `composite`), so a score without matching metrics is a review finding, not a settlement error: aggregation still consumes `score` only, and the aggregate CLI soft-warns when the two differ by more than 2 points. Exclude self-scores and non-submitters in aggregation (deterministic).",
   "fields": {
     "epoch": { "type": "int", "description": "Unlock height (windowStart + window) this attestation applies to" },
     "from": { "type": "pubkey-hex", "description": "Signing operator's embedded compressed pubkey" },
     "to": { "type": "pubkey-hex", "description": "Rated operator's embedded compressed pubkey" },
-    "score": { "type": "int", "min": 0, "max": 100, "description": "Service-quality score for the period" },
+    "score": {
+      "type": "int",
+      "min": 0,
+      "max": 100,
+      "description": "The composite score (0-100 integer) computed from `metrics` by the formula in `composite`. This is the only score field aggregation consumes (exact integer largest-remainder split, unchanged)."
+    },
     "metrics": {
       "type": "object",
-      "description": "Optional underlying numbers used to justify the score (default criteria)",
+      "required": true,
+      "description": "Measured facts behind `score`. Signed source of truth: recompute the composite from these numbers. Raw counts, not opinions.",
       "properties": {
-        "uptimeHours": { "type": "number", "description": "hours node reachable in epoch" },
-        "epochHours": { "type": "number", "description": "length of epoch in hours" },
-        "successRate": { "type": "number", "min": 0, "max": 1, "description": "pin-service successful response fraction" },
-        "notes": { "type": "string" }
+        "availability": {
+          "type": "object",
+          "required": true,
+          "description": "T0 — mesh announcement-receipt uptime for this epoch (docs/requirements-pin-integrity-scoring.md §3 T0, `npm run measure`).",
+          "properties": {
+            "uptimeHours": { "type": "number", "min": 0, "description": "Hours the node was reachable in the epoch (epochHours minus gaps > 10 min between receipt-cycle logs)" },
+            "epochHours": { "type": "number", "exclusiveMin": 0, "description": "Length of the epoch in hours (Gen-1 weekly window = 168)" }
+          }
+        },
+        "service": {
+          "type": "object",
+          "required": true,
+          "description": "T1 — fixed public-REST probe suite pass rate (health + pin-status).",
+          "properties": {
+            "successRate": { "type": "number", "min": 0, "max": 1, "description": "passed probes / probeCount" },
+            "probeCount": { "type": "int", "min": 0, "description": "Number of probes attempted" },
+            "probePassCount": { "type": "int", "min": 0, "description": "Number of probes that passed (must not exceed probeCount; successRate must equal probePassCount / probeCount)" }
+          }
+        },
+        "pinIntegrity": {
+          "type": "object",
+          "required": true,
+          "description": "T2/T3 — does the node actually serve the bytes? Provider-restricted bitswap fetch from exactly that peer, plus (T3, once deployed) the nonce hasBlock possession proof.",
+          "properties": {
+            "sampledCount": { "type": "int", "min": 1, "description": "Canaries sampled for this node this epoch (default k = 3)" },
+            "retrievedCount": { "type": "int", "min": 0, "description": "Samples whose bytes were served by the target peer and hashed to the CID" },
+            "results": {
+              "type": "array",
+              "description": "One entry per sample; length must equal sampledCount.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "cid": { "type": "string", "description": "Canary CID sampled" },
+                  "retrieved": { "type": "boolean", "description": "Provider-restricted fetch succeeded and the bytes matched the CID" },
+                  "hasBlock": { "type": ["boolean", "null"], "description": "T3 hasBlock response (`has`); null when T3 is unavailable/not probed" },
+                  "hasBlockProofValid": { "type": ["boolean", "null"], "description": "T3 proof sha256(nonce || concat(blocks)) verified against locally cached canary bytes; null when not probed" }
+                }
+              }
+            }
+          }
+        },
+        "selfReport": {
+          "type": "object",
+          "required": true,
+          "description": "T1+T2 — the node's own claim vs what its bytes do.",
+          "properties": {
+            "claimedPinned": { "type": "boolean", "description": "The node's getPinStatus / pin-status claim for the sampled canary: 'I have this pinned'" },
+            "matchesRetrieval": { "type": "boolean", "description": "Claim and retrieval agree (both pinned/served, or both absent). Claim pinned but bytes do not serve (or vice versa) = false." }
+          }
+        }
       }
     },
     "ts": { "type": "iso8601", "description": "signing time" },
-    "sig": { "type": "msg-signature", "description": "Signature over the canonical JSON (excluding sig field) with the operator key (msg-verify compatible)" }
+    "sig": { "type": "msg-signature", "description": "Signature over the canonical JSON (excluding sig field) with the operator key (msg-verify compatible). Unchanged from schema v1: canonical JSON of every field except `sig`." }
+  },
+  "composite": {
+    "description": "Deterministic composite score. Recompute from `metrics`; a score that differs by more than 2 points is soft-warned by the aggregate CLI (never rejected). Pure function: src/loop/scoring.ts computeComposite().",
+    "formula": "score = round_half_up( 50 * retrievedCount / sampledCount + 30 * uptimeHours / epochHours + 15 * successRate + 5 * (matchesRetrieval ? 1 : 0) ), clamped to 0..100",
+    "weights": {
+      "pinIntegrity": 50,
+      "availability": 30,
+      "service": 15,
+      "selfReport": 5
+    },
+    "rounding": "Exact integer/rational arithmetic over the decimal values in `metrics`; halves round up (x.5 -> x+1); the final integer is clamped to 0..100.",
+    "workedExample": {
+      "note": "A node that served 2 of 3 canaries, was up 166.5 of 168 hours, passed 38 of 40 probes, and correctly claimed its pin.",
+      "metrics": {
+        "availability": { "uptimeHours": 166.5, "epochHours": 168 },
+        "service": { "successRate": 0.95, "probeCount": 40, "probePassCount": 38 },
+        "pinIntegrity": {
+          "sampledCount": 3,
+          "retrievedCount": 2,
+          "results": [
+            { "cid": "bafy…canary1", "retrieved": true, "hasBlock": null, "hasBlockProofValid": null },
+            { "cid": "bafy…canary2", "retrieved": true, "hasBlock": null, "hasBlockProofValid": null },
+            { "cid": "bafy…canary3", "retrieved": false, "hasBlock": null, "hasBlockProofValid": null }
+          ]
+        },
+        "selfReport": { "claimedPinned": true, "matchesRetrieval": true }
+      },
+      "score": {
+        "pinIntegrity": 33.333333333333336,
+        "availability": 29.732142857142858,
+        "service": 14.25,
+        "selfReport": 5,
+        "total": 82.31547619047619,
+        "composite": 82
+      }
+    }
   },
   "defaultScore": 100
 }
