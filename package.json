@@ -8,6 +8,8 @@
     "compile": "tsx src/compile.ts",
     "address": "tsx src/address.ts",
     "aggregate": "tsx src/loop/aggregate.ts",
+    "measure": "tsx src/loop/measure.ts",
+    "canary": "tsx src/loop/canary.ts",
     "build": "tsx src/loop/build.ts",
     "sign": "tsx src/loop/sign.ts",
     "combine": "tsx src/loop/combine.ts",

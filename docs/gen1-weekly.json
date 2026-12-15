@@ -1,0 +1,18 @@
+{
+  "note": "GEN-1 WEEKLY-WINDOW — DEPLOYED/FUNDED 2026-12-12 (Chris green light 'Go for 1'). window=1008 (~1 week) steady-state roll.",
+  "params": {
+    "treasury": "22c8565e056cccf3f859aeda15484d7b2604a5fa",
+    "treasuryAddr": "bitcoincash:qq3vs4j7q4kveulctxhd592gf4ajvp99lgpganu56e",
+    "windowStart": 981475,
+    "window": 1008,
+    "windowOpens": 982483,
+    "feeCeiling": 10000
+  },
+  "scriptHash": "b0e83b707672ba9e8a0210a50b7afb6c1d6f6044",
+  "address": "bitcoincash:pzcwswmsweet4852qgg22zm6ldkp6mmqgsrcm4mpvv",
+  "locking": "a914b0e83b707672ba9e8a0210a50b7afb6c1d6f604487",
+  "redeemBytes": 376,
+  "keys": "same 2-of-3 key set as Gen-0 (Sam+devops+Chris), threshold 2",
+  "generatedAtHeight": 981473,
+  "status": "deployed — funding below"
+}

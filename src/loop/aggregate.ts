@@ -36,6 +36,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { fail, isEntrypoint, parseCli } from './cli.js';
 import { GEN0_LOOP } from './config.js';
+import { computeComposite, type Metrics } from './scoring.js';
 
 export type OperatorRole = 'op1' | 'op2';
 
@@ -46,6 +47,44 @@ export interface Attestation {
   to: string;
   /** Non-negative integer score. */
   score: number;
+  /**
+   * Schema v2 signed metrics — the source of truth the score is supposed to be
+   * derived from. Optional so v1-style attestations keep working unchanged.
+   * When present, aggregation recomputes the composite and soft-warns on a
+   * mismatch; it never rejects (see {@link metricsScoreNotes}).
+   */
+  metrics?: Metrics;
+}
+
+/** A score may drift this far from the metrics composite before we warn. */
+export const SCORE_MISMATCH_TOLERANCE = 2;
+
+/**
+ * Soft metric/score consistency check (spec §5: "soft rule initially — the
+ * aggregate CLI warns"). Returns zero or more notes; an empty array means
+ * "nothing to say" (no metrics, or the score matches the recomputation).
+ *
+ * Never throws: an attestation with malformed metrics is reported as a note so
+ * the round still settles, exactly as the spec requires.
+ */
+export function metricsScoreNotes(attestation: Attestation): string[] {
+  const label = `${attestation.from}->${attestation.to}`;
+  const metrics = attestation.metrics;
+  if (metrics === undefined || metrics === null) return [];
+  let composite: number;
+  try {
+    composite = computeComposite(metrics);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return [`soft warning: ${label} metrics could not be recomputed (${detail})`];
+  }
+  const diff = Math.abs(composite - attestation.score);
+  if (diff <= SCORE_MISMATCH_TOLERANCE) return [];
+  return [
+    `soft warning: ${label} attested score ${attestation.score} but the metrics composite is ` +
+      `${composite} (diff ${diff} > ${SCORE_MISMATCH_TOLERANCE}; metrics are the source of truth, ` +
+      'do not reject the round)',
+  ];
 }
 
 export interface ExcludedAttestation {
@@ -163,6 +202,7 @@ export function aggregateScores(options: AggregateOptions): PayoutPlan {
   const excluded: ExcludedAttestation[] = [];
   const counted: Attestation[] = [];
   const seen = new Set<string>();
+  const notes: string[] = [];
 
   for (const attestation of options.attestations) {
     if (!attestation || typeof attestation !== 'object') {
@@ -191,6 +231,8 @@ export function aggregateScores(options: AggregateOptions): PayoutPlan {
       continue;
     }
     seen.add(key);
+    // Soft metrics/score consistency check (never rejects; v1 attestations are silent).
+    notes.push(...metricsScoreNotes(attestation));
     counted.push({ from, to, score: attestation.score });
   }
 
@@ -200,7 +242,6 @@ export function aggregateScores(options: AggregateOptions): PayoutPlan {
     (operator) => !submitters.includes(operator as OperatorRole),
   );
 
-  const notes: string[] = [];
   let roundComplete = missingSubmitters.length === 0;
   if (!roundComplete) {
     notes.push(`round excluded: missing submitter(s) ${missingSubmitters.join(', ')}`);
