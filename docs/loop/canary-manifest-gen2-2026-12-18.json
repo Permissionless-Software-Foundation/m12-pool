@@ -1,0 +1,56 @@
+{
+  "schema": "m12/canary-manifest/1",
+  "epoch": "canary-2026-12-18",
+  "createdAt": "2026-12-17T13:52:00.000Z",
+  "note": "Gen-2 measured-epoch canary plan — plan only, no upload, no claim, no spend. CIDs stay null until run-canaries.mjs executes. Operator split (Chris directive 12-17, first measured-scored settlement): canaries 1-3 route via the public consumer gateway (selection frozen to cb09) so payments land on devops' node; canaries 4-6 route LAN-direct to cb01 so payments land on Sam's node. Each leg's score rests on claims paid to the node it rates. Execute 12-18: 1-3 with CANARY_PIN_SERVICE_URL=https://free-bch.fullstack.cash CANARY_STATUS_REST=https://free-bch.fullstack.cash/ipfs, 4-6 with defaults.",
+  "canaries": [
+    {
+      "name": "canary-2026-12-18-01.bin",
+      "sizeBytes": 65536,
+      "cid": "bafkreifmleiuwd4u6spsfh2oyucb6rdputy2ofqmwyzxcvultr3rrm42a4",
+      "eligibility": {
+        "devops": true
+      }
+    },
+    {
+      "name": "canary-2026-12-18-02.bin",
+      "sizeBytes": 98304,
+      "cid": "bafkreicqks3qzuu7xkb6gp7uz5sdxlbdc2t4nuivglvbzewglnud73tz7q",
+      "eligibility": {
+        "devops": true
+      }
+    },
+    {
+      "name": "canary-2026-12-18-03.bin",
+      "sizeBytes": 131072,
+      "cid": "bafkreiamamulhszdd5br7gpe2lejlkqvkqsdt72sbq3s2w33tcaqx7rdyu",
+      "eligibility": {
+        "devops": true
+      }
+    },
+    {
+      "name": "canary-2026-12-18-04.bin",
+      "sizeBytes": 163840,
+      "cid": "bafkreie6pwpejifwhwsxwmvwpalpzw5x27lrdz3nooixmdi6fb7xaahspu",
+      "eligibility": {
+        "sam": true
+      }
+    },
+    {
+      "name": "canary-2026-12-18-05.bin",
+      "sizeBytes": 196608,
+      "cid": "bafkreienbexzqu4dfmb2p3dan35d6udkklmouzhsiqm6hji5uiys3ftxjy",
+      "eligibility": {
+        "sam": true
+      }
+    },
+    {
+      "name": "canary-2026-12-18-06.bin",
+      "sizeBytes": 262144,
+      "cid": "bafkreiecmgxxudff5om4xx6qvsfhuo6eyaezaipqs6cv3pkzimk3afmf3u",
+      "eligibility": {
+        "sam": true
+      }
+    }
+  ]
+}
