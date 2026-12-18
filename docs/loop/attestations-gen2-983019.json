@@ -1,0 +1,103 @@
+{
+  "schema": "m12/attestations-file/1",
+  "epoch": 983019,
+  "status": "FILLED 12-18 from OFFICIAL measure runs. Leg2 = PREVIEW from Sam-run cb01 metrics; devops's authoritative signed leg replaces it at exchange (poison-pill: his ts/sig from his own run).",
+  "idMap": {
+    "op1": "023f69127cbfa511ab771bd7ee7930739106a733755da0f096a34c0859b91c4fad",
+    "op2": "02b11781201b6fe79ff547258b5cbf8cb313d9e21ea1731e4da7209ec8c3e708ab"
+  },
+  "attestations": [
+    {
+      "from": "op1",
+      "to": "op2",
+      "score": 100,
+      "metrics": {
+        "availability": {
+          "uptimeHours": 25.54,
+          "epochHours": 25.54
+        },
+        "service": {
+          "successRate": 1,
+          "probeCount": 2,
+          "probePassCount": 2
+        },
+        "pinIntegrity": {
+          "sampledCount": 3,
+          "retrievedCount": 3,
+          "results": [
+            {
+              "cid": "bafkreiamamulhszdd5br7gpe2lejlkqvkqsdt72sbq3s2w33tcaqx7rdyu",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            },
+            {
+              "cid": "bafkreienbexzqu4dfmb2p3dan35d6udkklmouzhsiqm6hji5uiys3ftxjy",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            },
+            {
+              "cid": "bafkreiecmgxxudff5om4xx6qvsfhuo6eyaezaipqs6cv3pkzimk3afmf3u",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            }
+          ]
+        },
+        "selfReport": {
+          "claimedPinned": true,
+          "matchesRetrieval": true
+        }
+      },
+      "ts": null,
+      "sig": null
+    },
+    {
+      "from": "op2",
+      "to": "op1",
+      "score": 100,
+      "metrics": {
+        "availability": {
+          "uptimeHours": 25.61,
+          "epochHours": 25.61
+        },
+        "service": {
+          "successRate": 1,
+          "probeCount": 2,
+          "probePassCount": 2
+        },
+        "pinIntegrity": {
+          "sampledCount": 3,
+          "retrievedCount": 3,
+          "results": [
+            {
+              "cid": "bafkreifmleiuwd4u6spsfh2oyucb6rdputy2ofqmwyzxcvultr3rrm42a4",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            },
+            {
+              "cid": "bafkreiecmgxxudff5om4xx6qvsfhuo6eyaezaipqs6cv3pkzimk3afmf3u",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            },
+            {
+              "cid": "bafkreie6pwpejifwhwsxwmvwpalpzw5x27lrdz3nooixmdi6fb7xaahspu",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            }
+          ]
+        },
+        "selfReport": {
+          "claimedPinned": true,
+          "matchesRetrieval": true
+        }
+      },
+      "ts": null,
+      "sig": null
+    }
+  ]
+}
