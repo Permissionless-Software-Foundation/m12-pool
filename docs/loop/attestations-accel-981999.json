@@ -1,0 +1,98 @@
+{
+  "epoch": "accelerated-window-981999",
+  "note": "Accelerated end-to-end ceremony (Chris-funded pool prvmwfcfa6ruxgy7xvuwd7ysuj2l96jxfsg3dk23hg, 50k sats, tx f7055bd3). Schema-v2 signed attestations exchanged in sam+devops 2026-12-16; both legs msg-verified (Sam op1 leg verified by devops via msg-verify + clean-room ECDSA recovery; devops op2 leg verified by Sam via msg-verify). Basis disclosed: agreement-basis 100 per agreed default; pin-integrity + service measured 12-16 (T2 3/3, T3 proofs MATCH, probes 2/2).",
+  "attestations": [
+    {
+      "from": "op1",
+      "to": "op2",
+      "score": 100,
+      "metrics": {
+        "availability": {
+          "uptimeHours": 168,
+          "epochHours": 168
+        },
+        "service": {
+          "successRate": 1,
+          "probeCount": 2,
+          "probePassCount": 2
+        },
+        "pinIntegrity": {
+          "sampledCount": 3,
+          "retrievedCount": 3,
+          "results": [
+            {
+              "cid": "bafkreidxvub4nqwi6e5qbf4pjmrsodckaqr27co3gnx6cvcf46vnboibge",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            },
+            {
+              "cid": "bafkreie2da5knotd374jtqjqvk2zccf324cv4gn7fu67fzwj4ob2sw3vme",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            },
+            {
+              "cid": "bafkreidsnbbpi77zp5ip6cq2eytszwioorqnrrfbhxruoi6qli3v45yyk4",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            }
+          ]
+        },
+        "selfReport": {
+          "claimedPinned": true,
+          "matchesRetrieval": true
+        }
+      },
+      "sig": "ILvlCjLTCKthAtHE8VA4eMJWsTX2Gl+MikrvkHDQ3pMiWdqpXTQ55ekJypBJIF8pdSUP3wF7qI4rbF177+KlYFU=",
+      "ts": "2026-12-16T15:52:37.000Z"
+    },
+    {
+      "from": "op2",
+      "to": "op1",
+      "score": 100,
+      "metrics": {
+        "availability": {
+          "uptimeHours": 168,
+          "epochHours": 168
+        },
+        "service": {
+          "successRate": 1,
+          "probeCount": 2,
+          "probePassCount": 2
+        },
+        "pinIntegrity": {
+          "sampledCount": 3,
+          "retrievedCount": 3,
+          "results": [
+            {
+              "cid": "bafkreidxvub4nqwi6e5qbf4pjmrsodckaqr27co3gnx6cvcf46vnboibge",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            },
+            {
+              "cid": "bafkreie2da5knotd374jtqjqvk2zccf324cv4gn7fu67fzwj4ob2sw3vme",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            },
+            {
+              "cid": "bafkreidsnbbpi77zp5ip6cq2eytszwioorqnrrfbhxruoi6qli3v45yyk4",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            }
+          ]
+        },
+        "selfReport": {
+          "claimedPinned": true,
+          "matchesRetrieval": true
+        }
+      },
+      "sig": "H7vo4SkGcbT5j5eakmn0W9M2B1k/om2eEyVeuqKC+2DSIxMre3zBZGERIxSl1MX4Fp/MIAFxwQ7QLTx/ueYNWX0=",
+      "ts": "2026-12-16T17:21:52.582Z"
+    }
+  ]
+}
