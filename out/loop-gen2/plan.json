@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "epoch": "983019",
+  "operators": [
+    "op1",
+    "op2"
+  ],
+  "roundComplete": true,
+  "submitters": [
+    "op1",
+    "op2"
+  ],
+  "missingSubmitters": [],
+  "scores": {
+    "op1": 100,
+    "op2": 100
+  },
+  "weights": {
+    "op1": {
+      "sumScores": "100",
+      "count": 1,
+      "mean": 100
+    },
+    "op2": {
+      "sumScores": "100",
+      "count": 1,
+      "mean": 100
+    }
+  },
+  "excluded": [],
+  "notes": [],
+  "poolValueSats": "50000",
+  "feeSats": "1000",
+  "samSats": "24500",
+  "devopsSats": "24500",
+  "treasurySats": "0",
+  "sumOutSats": "49000",
+  "settlement": {
+    "network": "mainnet",
+    "poolAddress": "bitcoincash:pzqlqhq73gt6530z5j4ytwgfu0fn27suxguakvq7uz",
+    "poolLockingBytecode": "a91481f05c1e8a17aa45e2a4aa45b909e3d3357a1c3287",
+    "poolRedeemScript": "02102702f00303fbfb0e1422c8565e056cccf3f859aeda15484d7b2604a5fa21029239557ed505f04c8558cff804f8dca9ffe29d3bf0cc0104af6e2769bf6560c92102b11781201b6fe79ff547258b5cbf8cb313d9e21ea1731e4da7209ec8c3e708ab21023f69127cbfa511ab771bd7ee7930739106a733755da0f096a34c0859b91c4fad07828c7f7701618800895a7a925b7a925c7a925d7a9200547a635b795579ac635b79008a8b6868537a635b795579ac635b79008a8b68687b635b795579ac635b79008a8b686852a269557a567a93b17502a914c1a97e01877e0000006576c39f766b6376c754798876ce8277009d527978c69372777b8b686c916675c400a069006576c49f766b6376d18277009d54796376cd5479886776cd0376a9145779a97e0288ac7e8778cd0376a9145979a97e0288ac7e879b78cd0376a9145a79a97e0288ac7e879b78cd0376a9145b797e0288ac7e879b69686ecc937b757c8b686c9166756e9400a26994577aa1696d6d6d6d7551",
+    "input": {
+      "txid": "60a3d0333483de39d8dccb592076dc110d11862d34925f9e7f78314d2bf5d578",
+      "vout": 0,
+      "valueSats": "50000"
+    },
+    "locktime": 983019,
+    "sequence": 4294967294,
+    "sighashType": "0x61",
+    "estimatedFinalSizeBytes": 637,
+    "outputs": [
+      {
+        "leg": "sam",
+        "valueSats": "24500",
+        "lockingBytecode": "76a914edb46c6b522f4ac54848a0f418a806b11fa34e9a88ac"
+      },
+      {
+        "leg": "devops",
+        "valueSats": "24500",
+        "lockingBytecode": "76a91424769b63abd16fe0bd461f296860d28b88fe199688ac"
+      }
+    ],
+    "broadcast": false
+  }
+}
