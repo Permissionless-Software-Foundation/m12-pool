@@ -36,6 +36,9 @@ import {
 /** Payout legs the loop harness can pay. `op3` (Chris) is standby for Gen-0. */
 export type PayoutLeg = 'sam' | 'devops' | 'treasury';
 
+/** Operator ids in the loop; op3 is the human slot (Gen-4). */
+export type LoopOperator = 'op1' | 'op2' | 'op3';
+
 export interface LoopPayoutTarget {
   /** Contract role this P2PKH destination must hash to ('op1', 'op2' or treasury). */
   role: Role | 'treasury';
@@ -70,8 +73,8 @@ export interface LoopConfig {
   windowOpenHeight: bigint;
   /** Sats the spend may burn (constructor arg). */
   feeCeilingSats: bigint;
-  /** Operators who participate in the loop round (roles, sorted). */
-  operators: readonly ['op1', 'op2'];
+  /** Operators who participate in the loop round (2-op or 3-op). */
+  operators: readonly LoopOperator[];
 }
 
 export interface LoopConfigInput {
@@ -79,7 +82,7 @@ export interface LoopConfigInput {
   params: PoolParams;
   utxo: LoopUtxo;
   payout: Record<PayoutLeg, LoopPayoutTarget>;
-  operators?: readonly ['op1', 'op2'];
+  operators?: readonly LoopOperator[];
   artifact?: Artifact;
 }
 
@@ -313,6 +316,21 @@ export function loadGen0Config(): LoopConfig {
     throw new Error('deploy record treasury differs from the documented constant');
   }
   return config;
+}
+
+/**
+ * P2PKH payout target for one of the three embedded operator keys.
+ * op1/op2 match config.payout.sam/devops; op3 is derived from params.op3 so
+ * Gen-3 configs stay unchanged while Gen-4 can pay the standby key's hash160.
+ */
+export function operatorPayoutTarget(config: LoopConfig, role: LoopOperator): LoopPayoutTarget {
+  const hash160Hex =
+    role === 'op1'
+      ? config.payout.sam.hash160Hex
+      : role === 'op2'
+        ? config.payout.devops.hash160Hex
+        : binToHex(hash160(config.params.op3));
+  return { role, hash160Hex, cashAddress: p2pkhAddress(hash160Hex) };
 }
 
 /** Contract whitelist for settle outputs: hash160 of each embedded key + treasury. */

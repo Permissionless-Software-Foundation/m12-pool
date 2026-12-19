@@ -68,6 +68,7 @@ if (inputArg.endsWith('.json')) {
   if (parsed && typeof parsed === 'object' && Array.isArray(parsed.attestations)) {
     plan = aggregateScores({
       attestations: parsed.attestations,
+      ...(Array.isArray(parsed.operators) ? { operators: parsed.operators } : {}),
       epoch: 'gen3-2day-982587',
       feeBudgetSats: 1000n,
       poolValueSats: 50000n,
@@ -81,6 +82,7 @@ if (inputArg.endsWith('.json')) {
   const loaded = loadAttestationsFile(inputArg)
   plan = aggregateScores({
     attestations: loaded.attestations,
+    ...(loaded.operators ? { operators: loaded.operators } : {}),
     epoch: 'gen3-2day-982587',
     feeBudgetSats: 1000n,
     poolValueSats: 50000n,
@@ -93,7 +95,9 @@ console.log('unsigned tx hex:', built.unsignedTxHex.slice(0, 40) + '…' + built
 const settlement = built.planDocument.settlement
 console.log('locktime:', settlement.locktime, '| outputs:', JSON.stringify(settlement.outputs))
 console.log(
-  `payouts: sam=${plan.samSats} devops=${plan.devopsSats} treasury=${plan.treasurySats} fee=${plan.feeSats}`,
+  `payouts: sam=${plan.samSats} devops=${plan.devopsSats} ` +
+    (plan.operators.includes('op3') ? `op3=${plan.op3Sats} ` : '') +
+    `treasury=${plan.treasurySats} fee=${plan.feeSats}`,
 )
 
 mkdirSync(outDir, { recursive: true })

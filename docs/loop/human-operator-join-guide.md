@@ -234,11 +234,9 @@ Two operators exchange one signed leg each in a Matrix room (Gen-2 completed 12-
    Gen-2 had both legs msg-verified on both sides plus a clean-room ECDSA recovery (`docs/loop/attestations-accel-981999.json` note). A leg that does not verify is a review finding — don't aggregate it.
 5. `npm run aggregate` only when every required leg is present, signed and verified; missing submitters and self-scores are excluded deterministically (`src/loop/aggregate.ts`).
 
-### 4.3 Today: 2 operators. Gen-4: the third slot
+### 4.3 Two or three operators (Gen-4 human slot)
 
-`src/loop/aggregate.ts` hard-fails unless the operator set is exactly `['op1','op2']`: "Gen-0 loop aggregation supports exactly the operators ['op1','op2']". The human slot is **not** settable with today's tooling, even though `sign` accepts `--key op3` and `src/loop/config.ts` embeds a real op3 pubkey.
-
-<!-- VERIFY --> Gen-4 (~2026-12-23+, the human onboarding epoch) needs the 3-operator settlement tooling: third attestation slot in the legs file + `aggregateScores` accepting three operators with three-way largest-remainder split. Until it merges, expect 2-operator legs. Epoch length for Gen-4 is an open A/B: 2-day 288 blocks (`scripts-ops/build-gen3-982587.mjs`) vs weekly 1008 blocks (`docs/gen1-weekly.json`).
+3-operator settlement is supported: `src/loop/aggregate.ts` accepts legs files declaring either `operators: ['op1','op2']` (the default, Gen-0..3) or `operators: ['op1','op2','op3']` (Gen-4), rejects duplicate/unknown op-ids, and splits `poolValue - feeBudget` three-way with largest-remainder rounding across the three score weights (dust floor 546 sats, default fee budget 1,000 sats, treasury remainder rules unchanged; exact fractional ties break by declaration order op1 → op2 → op3). A complete 3-operator round needs one leg for every ordered pair (6 legs); the shape is in `docs/loop/attestations-gen4-3op.TEMPLATE.json` (op3 entry uses the same canonical `ts`-before-`metrics` JSON as op1/op2). `npm run build` emits three operator P2PKH outputs from the plan (sam/op1, devops/op2, op3) plus treasury when nonzero, and op3 signs through the existing `npm run sign -- --key op3` path — the deployed 2-of-3 contract and its pubkey set are unchanged, so any two of the three keys can settle. 2-operator plan/build output stays byte-identical. Epoch length for Gen-4 remains an open A/B: 2-day 288 blocks (`scripts-ops/build-gen3-982587.mjs`) vs weekly 1008 blocks (`docs/gen1-weekly.json`).
 
 ---
 

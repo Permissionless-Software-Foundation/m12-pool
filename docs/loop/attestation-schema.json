@@ -1,6 +1,26 @@
 {
   "schema": "m12/pool-weekly-attestation/2",
   "note": "Signed weekly score attestation exchanged between operators (schema v2, pin-integrity scoring). Each operator signs one per epoch for each other active operator. `metrics` is the signed source of truth; `score` is the integer composite derived from it. Anyone can recompute `score` from `metrics` (see `composite`), so a score without matching metrics is a review finding, not a settlement error: aggregation still consumes `score` only, and the aggregate CLI soft-warns when the two differ by more than 2 points. Exclude self-scores and non-submitters in aggregation (deterministic).",
+  "attestationsFile": {
+    "schema": "m12/attestations-file/1",
+    "description": "Legs file fed to `npm run aggregate` / `npm run build`: `{ schema?, epoch?, operators?, idMap?, attestations: [...] }` (a bare attestations array is also accepted). Supports the third human submitter op3 as a first-class op-id.",
+    "fields": {
+      "epoch": { "type": "int|null", "description": "Unlock height the round settles for" },
+      "operators": {
+        "type": "array",
+        "items": { "enum": ["op1", "op2", "op3"] },
+        "description": "Declared operator set: exactly ['op1','op2'] (2-op, default when omitted) or ['op1','op2','op3'] (3-op Gen-4). Declaration order is the payout tie-break (op1 before op2 before op3). Duplicate or unknown op-ids are rejected by aggregateScores; op3 without op1+op2 is rejected."
+      },
+      "idMap": {
+        "type": "object",
+        "description": "Map of op-id (`op1`/`op2`/`op3`) to the operator's embedded compressed pubkey hex (op3 = REAL_PUBKEYS.op3, the standby human key). Signed legs use these pubkeys in `from`/`to`."
+      },
+      "attestations": {
+        "type": "array",
+        "description": "Score legs. Every ordered pair of distinct operators needs one leg: 2 legs for 2-op (op1->op2, op2->op1), 6 legs for 3-op. The op3 submitter entry uses the same canonical ts-before-metrics JSON shape as op1/op2 (compact, `ts` before `metrics`, no trailing newline; sig over canonical JSON excluding `sig`); leave ts/sig empty in templates. Scores are read by op-id; self-scores, duplicates and unknown/unlisted op-ids are excluded deterministically."
+      }
+    }
+  },
   "fields": {
     "epoch": { "type": "int", "description": "Unlock height (windowStart + window) this attestation applies to" },
     "from": { "type": "pubkey-hex", "description": "Signing operator's embedded compressed pubkey" },
