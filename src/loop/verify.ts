@@ -27,7 +27,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { binToHex } from '@bitauth/libauth';
 import { fail, isEntrypoint, parseCli } from './cli.js';
-import { loadGen0Config, type LoopConfig } from './config.js';
+import { loadGen0Config, operatorPayoutTarget, type LoopConfig } from './config.js';
 import { planFromJson, type PayoutPlan } from './aggregate.js';
 import { decodeSettlementTx, planOutputs, summarizeOutputs, type OutputSummary } from './tx.js';
 
@@ -123,9 +123,13 @@ export function compareOutputsToPlan(
         output.lockingBytecodeHex === lockHex,
     );
     if (!match) {
+      const address =
+        leg.leg === 'op3'
+          ? operatorPayoutTarget(config, 'op3').cashAddress
+          : config.payout[leg.leg].cashAddress;
       errors.push(
         `missing plan payout: ${leg.valueSatoshis} sats to ${leg.leg} ` +
-          `(${config.payout[leg.leg].cashAddress}, locking ${lockHex})`,
+          `(${address}, locking ${lockHex})`,
       );
       continue;
     }

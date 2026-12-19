@@ -29,7 +29,13 @@ import {
   type Output,
   type TransactionCommon,
 } from '@bitauth/libauth';
-import { hash160ToP2pkhLock, whitelistedP2pkhHash160s, type LoopConfig, type LoopUtxo } from './config.js';
+import {
+  hash160ToP2pkhLock,
+  operatorPayoutTarget,
+  whitelistedP2pkhHash160s,
+  type LoopConfig,
+  type LoopUtxo,
+} from './config.js';
 import type { PayoutPlan } from './aggregate.js';
 
 /** SIGHASH_ALL (0x01) | SIGHASH_UTXOS (0x20) | SIGHASH_FORKID (0x40). */
@@ -81,17 +87,24 @@ export function placeholderUnlockScript(config: LoopConfig): Uint8Array {
 }
 
 export interface PlanOutput extends Output {
-  leg: 'sam' | 'devops' | 'treasury';
+  leg: 'sam' | 'devops' | 'op3' | 'treasury';
 }
 
 /**
- * Payout outputs derived from the plan: Sam, devops, treasury, in that order.
- * Zero-value legs are omitted (a 0-sat P2PKH output is dust/non-standard).
+ * Payout outputs derived from the plan: Sam, devops, op3 (3-op plans only when
+ * nonzero), treasury, in that order. Zero-value legs are omitted (a 0-sat
+ * P2PKH output is dust/non-standard).
  */
 export function planOutputs(config: LoopConfig, plan: PayoutPlan): PlanOutput[] {
+  const op3Sats = plan.op3Sats ?? 0n;
   const legs: Array<{ leg: PlanOutput['leg']; amount: bigint; hash160Hex: string }> = [
     { leg: 'sam', amount: plan.samSats, hash160Hex: config.payout.sam.hash160Hex },
     { leg: 'devops', amount: plan.devopsSats, hash160Hex: config.payout.devops.hash160Hex },
+    {
+      leg: 'op3',
+      amount: op3Sats,
+      hash160Hex: operatorPayoutTarget(config, 'op3').hash160Hex,
+    },
     { leg: 'treasury', amount: plan.treasurySats, hash160Hex: config.payout.treasury.hash160Hex },
   ];
   const outputs = legs
@@ -290,8 +303,8 @@ export function validateSettlementTx(
   }
 
   if (tx.outputs.length === 0) throw new Error('settlement must have at least one output');
-  if (tx.outputs.length > 3) {
-    throw new Error(`settlement has ${tx.outputs.length} outputs; expected at most 3`);
+  if (tx.outputs.length > 4) {
+    throw new Error(`settlement has ${tx.outputs.length} outputs; expected at most 4`);
   }
   const whitelist = whitelistedP2pkhHash160s(config);
   const outputs = summarizeOutputs(tx);
@@ -332,7 +345,8 @@ export function validateSettlementTx(
     if (feeSats !== plan.feeSats) {
       throw new Error(`settlement fee ${feeSats} != plan fee ${plan.feeSats}`);
     }
-    const expectedPayout = plan.samSats + plan.devopsSats + plan.treasurySats;
+    const expectedPayout =
+      plan.samSats + plan.devopsSats + (plan.op3Sats ?? 0n) + plan.treasurySats;
     if (sumOutSats !== expectedPayout) {
       throw new Error(`settlement pays ${sumOutSats} sats but the plan pays ${expectedPayout}`);
     }

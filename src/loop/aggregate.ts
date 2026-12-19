@@ -1,11 +1,12 @@
 /**
  * Deterministic payout aggregation for the synthetic-week loop.
  *
- * Input: operators' score attestations for the *other* operators. For Gen-0
- * the loop round is Sam scoring devops and devops scoring Sam:
+ * Input: operators' score attestations for the *other* operators. Gen-0..3
+ * rounds are 2-operator (Sam <-> devops); Gen-4 adds the human operator op3:
  *
  *   { "from": "op1", "to": "op2", "score": 100 }   // Sam scores devops
  *   { "from": "op2", "to": "op1", "score": 100 }   // devops scores Sam
+ *   { "from": "op3", "to": "op1", "score": 100 }   // op3 scores Sam (3-op)
  *
  * Rules (all pure functions — no I/O, no clock, no randomness):
  *
@@ -38,7 +39,9 @@ import { fail, isEntrypoint, parseCli } from './cli.js';
 import { GEN0_LOOP } from './config.js';
 import { computeComposite, type Metrics } from './scoring.js';
 
-export type OperatorRole = 'op1' | 'op2';
+export type OperatorRole = 'op1' | 'op2' | 'op3';
+
+const KNOWN_OPERATORS: readonly OperatorRole[] = ['op1', 'op2', 'op3'];
 
 export interface Attestation {
   /** Operator submitting the score. */
@@ -107,6 +110,8 @@ export interface PayoutPlan {
   feeSats: bigint;
   samSats: bigint;
   devopsSats: bigint;
+  /** op3 (human slot) payout; always 0n for 2-operator rounds. */
+  op3Sats: bigint;
   treasurySats: bigint;
   roundComplete: boolean;
   submitters: string[];
@@ -123,7 +128,11 @@ export interface AggregateOptions {
   poolValueSats?: bigint;
   /** Default 1 000 sats (comfortably covers the ~633-byte settle). */
   feeBudgetSats?: bigint;
-  /** Operators in the round; Gen-0 loop is ['op1','op2']. Declaration order is the tie-break. */
+  /**
+   * Operators in the round: ['op1','op2'] (2-op default) or ['op1','op2','op3']
+   * (3-op Gen-4). Duplicates and unknown op-ids are rejected. Declaration order
+   * is the largest-remainder tie-break (op1 before op2 before op3).
+   */
   operators?: readonly OperatorRole[];
   epoch?: string;
   /** Outputs below this value are non-standard dust. Default 546 sats (P2PKH). */
@@ -184,8 +193,25 @@ export function largestRemainderAllocation(
 /** Pure aggregation. See the module header for the rules. */
 export function aggregateScores(options: AggregateOptions): PayoutPlan {
   const operators = [...(options.operators ?? (['op1', 'op2'] as const))];
-  if (operators.length !== 2 || !operators.includes('op1') || !operators.includes('op2')) {
-    throw new Error("Gen-0 loop aggregation supports exactly the operators ['op1','op2']");
+  const duplicate = operators.find((operator, index) => operators.indexOf(operator) !== index);
+  if (duplicate !== undefined) {
+    throw new Error(`duplicate operator id '${duplicate}' in operators`);
+  }
+  for (const operator of operators) {
+    if (!KNOWN_OPERATORS.includes(operator)) {
+      throw new Error(
+        `unknown operator id '${operator}'; supported operators are op1, op2, op3`,
+      );
+    }
+  }
+  const opSet = new Set<string>(operators);
+  const isTwoOp = operators.length === 2 && opSet.has('op1') && opSet.has('op2');
+  const isThreeOp =
+    operators.length === 3 && opSet.has('op1') && opSet.has('op2') && opSet.has('op3');
+  if (!isTwoOp && !isThreeOp) {
+    throw new Error(
+      "loop aggregation supports exactly the operators ['op1','op2'] or ['op1','op2','op3']",
+    );
   }
   const poolValueSats = options.poolValueSats ?? DEFAULT_POOL_VALUE;
   const feeBudgetSats = options.feeBudgetSats ?? DEFAULT_FEE_BUDGET;
@@ -198,7 +224,6 @@ export function aggregateScores(options: AggregateOptions): PayoutPlan {
   }
   if (dustSats < 0n) throw new Error('dustSats must be >= 0');
 
-  const opSet = new Set<string>(operators);
   const excluded: ExcludedAttestation[] = [];
   const counted: Attestation[] = [];
   const seen = new Set<string>();
@@ -286,9 +311,10 @@ export function aggregateScores(options: AggregateOptions): PayoutPlan {
     }
   }
 
-  let samSats = allocations.get('op1') ?? 0n;
-  let devopsSats = allocations.get('op2') ?? 0n;
-  let treasurySats = distributable - samSats - devopsSats;
+  const samSats = allocations.get('op1') ?? 0n;
+  const devopsSats = allocations.get('op2') ?? 0n;
+  const op3Sats = allocations.get('op3') ?? 0n;
+  let treasurySats = distributable - samSats - devopsSats - op3Sats;
   let feeSats = feeBudgetSats;
 
   // A nonzero sub-dust output is non-standard and would not relay. Member
@@ -297,6 +323,7 @@ export function aggregateScores(options: AggregateOptions): PayoutPlan {
   for (const [leg, value] of [
     ['sam', samSats],
     ['devops', devopsSats],
+    ['op3', op3Sats],
   ] as const) {
     if (value > 0n && value < dustSats) {
       throw new Error(
@@ -313,7 +340,7 @@ export function aggregateScores(options: AggregateOptions): PayoutPlan {
     feeSats += treasurySats;
     treasurySats = 0n;
   }
-  feeSats = poolValueSats - samSats - devopsSats - treasurySats;
+  feeSats = poolValueSats - samSats - devopsSats - op3Sats - treasurySats;
   if (feeSats < 0n) throw new Error('internal error: negative fee');
 
   return {
@@ -323,6 +350,7 @@ export function aggregateScores(options: AggregateOptions): PayoutPlan {
     feeSats,
     samSats,
     devopsSats,
+    op3Sats,
     treasurySats,
     roundComplete,
     submitters,
@@ -349,13 +377,16 @@ export interface PlanJson {
   feeSats: string;
   samSats: string;
   devopsSats: string;
+  /** Present only on 3-operator plans so 2-op plan JSON stays byte-identical. */
+  op3Sats?: string;
   treasurySats: string;
   sumOutSats: string;
 }
 
 /** Machine-readable plan document (satoshis are decimal strings). */
 export function planToJson(plan: PayoutPlan): PlanJson {
-  const sumOut = plan.samSats + plan.devopsSats + plan.treasurySats;
+  const sumOut = plan.samSats + plan.devopsSats + plan.op3Sats + plan.treasurySats;
+  const includeOp3 = plan.operators.includes('op3') || plan.op3Sats !== 0n;
   return {
     schema: 1,
     epoch: plan.epoch,
@@ -371,6 +402,8 @@ export function planToJson(plan: PayoutPlan): PlanJson {
     feeSats: plan.feeSats.toString(),
     samSats: plan.samSats.toString(),
     devopsSats: plan.devopsSats.toString(),
+    // Conditional spread keeps the exact 2-op key order and byte output.
+    ...(includeOp3 ? { op3Sats: plan.op3Sats.toString() } : {}),
     treasurySats: plan.treasurySats.toString(),
     sumOutSats: sumOut.toString(),
   };
@@ -384,8 +417,9 @@ export function planFromJson(raw: unknown): PayoutPlan {
   const feeSats = requireBigInt(doc.feeSats, 'feeSats');
   const samSats = requireBigInt(doc.samSats, 'samSats');
   const devopsSats = requireBigInt(doc.devopsSats, 'devopsSats');
+  const op3Sats = doc.op3Sats === undefined ? 0n : requireBigInt(doc.op3Sats, 'op3Sats');
   const treasurySats = requireBigInt(doc.treasurySats, 'treasurySats');
-  const total = samSats + devopsSats + treasurySats;
+  const total = samSats + devopsSats + op3Sats + treasurySats;
   if (poolValueSats !== total + feeSats) {
     throw new Error(
       `plan does not conserve value: payouts ${total} + fee ${feeSats} != pool ${poolValueSats}`,
@@ -400,6 +434,7 @@ export function planFromJson(raw: unknown): PayoutPlan {
     feeSats,
     samSats,
     devopsSats,
+    op3Sats,
     treasurySats,
     roundComplete: doc.roundComplete === true,
     submitters: strArray(doc.submitters),
@@ -411,9 +446,14 @@ export function planFromJson(raw: unknown): PayoutPlan {
   };
 }
 
-/** Attestations file shape: `{ epoch?, attestations: [...] }` or a bare array. */
+/**
+ * Attestations (legs) file shape: `{ epoch?, operators?, attestations: [...] }`
+ * or a bare array. `operators` declares the round's operator set (default
+ * ['op1','op2']; 3-op legs declare ['op1','op2','op3']).
+ */
 export function loadAttestationsFile(path: string | URL): {
   epoch?: string;
+  operators?: OperatorRole[];
   attestations: Attestation[];
 } {
   const raw = JSON.parse(readFileSync(path, 'utf8')) as unknown;
@@ -423,8 +463,14 @@ export function loadAttestationsFile(path: string | URL): {
   if (!Array.isArray(doc.attestations)) {
     throw new Error('attestations file must contain an `attestations` array');
   }
+  if (doc.operators !== undefined && !Array.isArray(doc.operators)) {
+    throw new Error('attestations file `operators` must be an array of op-ids');
+  }
   return {
     epoch: typeof doc.epoch === 'string' ? doc.epoch : undefined,
+    ...(Array.isArray(doc.operators)
+      ? { operators: doc.operators.map((entry) => String(entry)) as OperatorRole[] }
+      : {}),
     attestations: doc.attestations as Attestation[],
   };
 }
@@ -440,7 +486,8 @@ M12 loop — deterministic payout aggregation
   npm run aggregate -- [options]
 
 Options:
-  --attestations <file>   score attestations (default docs/loop/attestations.gen0.json)
+  --attestations <file>   score attestations/legs file (default docs/loop/attestations.gen0.json;
+                          an 'operators' array in the file selects 2-op or 3-op)
   --fee <sats>            fee budget, default 1000
   --pool-value <sats>     pool value, default 50000
   --epoch <name>          round label
@@ -466,6 +513,7 @@ function main(argv: string[]): void {
   const loaded = loadAttestationsFile(attestationsPath);
   const plan = aggregateScores({
     attestations: loaded.attestations,
+    ...(loaded.operators ? { operators: loaded.operators } : {}),
     epoch: typeof cli.epoch === 'string' ? cli.epoch : loaded.epoch,
     feeBudgetSats: typeof cli.fee === 'string' ? BigInt(cli.fee) : undefined,
     poolValueSats:
@@ -480,7 +528,9 @@ function main(argv: string[]): void {
   }
   console.error(
     `round ${plan.epoch}: complete=${plan.roundComplete} ` +
-      `sam=${plan.samSats} devops=${plan.devopsSats} treasury=${plan.treasurySats} fee=${plan.feeSats}`,
+      `sam=${plan.samSats} devops=${plan.devopsSats}` +
+      (plan.operators.includes('op3') ? ` op3=${plan.op3Sats}` : '') +
+      ` treasury=${plan.treasurySats} fee=${plan.feeSats}`,
   );
   process.stdout.write(json);
 }

@@ -116,7 +116,8 @@ M12 loop — build the unsigned settlement + payout plan
   npm run build -- [options]
 
 Options:
-  --attestations <file>   attestations to aggregate (default docs/loop/attestations.gen0.json)
+  --attestations <file>   attestations/legs to aggregate (default docs/loop/attestations.gen0.json;
+                          an 'operators' array in the file selects 2-op or 3-op)
   --plan <file>           use an existing plan JSON instead of aggregating
   --fee <sats>            fee budget when aggregating, default 1000
   --epoch <name>          round label when aggregating
@@ -151,6 +152,7 @@ export function runBuildCli(argv: string[]): void {
     const loaded = loadAttestationsFile(attestationsPath);
     plan = aggregateScores({
       attestations: loaded.attestations,
+      ...(loaded.operators ? { operators: loaded.operators } : {}),
       epoch: typeof cli.epoch === 'string' ? cli.epoch : loaded.epoch,
       feeBudgetSats: typeof cli.fee === 'string' ? BigInt(cli.fee) : undefined,
       poolValueSats: GEN0_LOOP.utxo.valueSatoshis,
@@ -180,6 +182,7 @@ export function runBuildCli(argv: string[]): void {
   console.error(`sighash        0x61 (ALL|UTXOS|FORKID)`);
   console.error(
     `payouts        sam=${plan.samSats} devops=${plan.devopsSats} ` +
+      (plan.operators.includes('op3') ? `op3=${plan.op3Sats} ` : '') +
       `treasury=${plan.treasurySats} fee=${plan.feeSats}`,
   );
   for (const output of built.validation.outputs) {
