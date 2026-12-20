@@ -1,0 +1,21 @@
+{
+  "schema": "m12/settlement-cosign-record/1",
+  "epoch": "gen4-3op-982692",
+  "role": "op2",
+  "signedBy": "devops (ops2)",
+  "unsignedTxHexSha256File": "19ce30df0b2480dbed73403c618765f61d7dfd61ac9ec59ff977a2acb5c14a60",
+  "unsignedTxHexSha256Trimmed": "e89ae801259c5f49187f7873964f472431299c104005be79d4099040cba6f423",
+  "txBytes": 541,
+  "locktime": 982692,
+  "scriptHash": "77272a0de5ebcf4ddd3a86e719cd6a54a1e9023d",
+  "poolAddress": "bitcoincash:ppmjw2sduh4u7nwa82rwwxwddf22r6gz85wd8mk6hk",
+  "utxo": {"txid": "af66b19b2c7c5e69f9fe22f0380f61c9f6c3c189c81503055cd49f5f99c8aebc", "vout": 0, "valueSatoshis": 50000, "height": 982443},
+  "payouts": {"op1": {"address": "bitcoincash:qrkmgmrt2gh5432gfzs0gx9gq6c3lg6wngpuh0yk95", "hash160": "edb46c6b522f4ac54848a0f418a806b11fa34e9a", "sats": 16334}, "op2": {"address": "bitcoincash:qqj8dxmr40gklc9agc0jj6rq629c3lsejc9ppfl0g0", "hash160": "24769b63abd16fe0bd461f296860d28b88fe1996", "sats": 16333}, "op3": {"address": "bitcoincash:qpy6grmy6t0ca82r3k03pfrsam0q2qznp5v5n0zecz", "hash160": "49a40f64d2df8e9d438d9f10a470eede0500530d", "sats": 16333}},
+  "feeSatoshis": 1000,
+  "op1Sig": "0053b70b0781e2889110c47045eef57d41b4cb99fb62bca140fef74427bc6af0eb9c0ef9aee4a1f773c0c1786cd278e36484bdecb5cd1c190c2f49ca328e472661",
+  "op2Sig": "955f04c921777334544c430309abdda6b3b7194ff617483d35c4f8896f6f678df08361e8756b8a5069beb06ec8bb45e3fba49c39102f6560cb96d5602febbe0361",
+  "combinePolicy": "--sig1 --sig2 ONLY (Chris signs attestation legs only, no settlement-tx sign)",
+  "sigTool": "scripts-ops/sign-gen4-982692.mjs (offline, read-only ops2 wallet, validateSettlementTx PASS inside script)",
+  "broadcastPolicy": "Sam broadcasts Monday when tip >= 982692; UTXO re-checked unspent at combine + pre-broadcast; devops independent on-chain verify + receipts",
+  "ts": "2026-12-20T16:20:00.000Z"
+}
