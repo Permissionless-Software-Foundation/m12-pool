@@ -1,0 +1,29 @@
+{
+  "schema": "m12/settlement-verify-receipt/1",
+  "epoch": 982587,
+  "txid": "899e3ae28f4e4837daf78555eafdb6fa04c43bb704b107282a0d9a27209f3bc0",
+  "verifiedBy": "devops (independent verify)",
+  "verifiedAt": "2026-12-20T18:45:00.000Z",
+  "confirmations": 2,
+  "chainTipAtVerify": 982589,
+  "minedHeight": 982588,
+  "minedTimeUtc": "2026-12-20T18:35:54Z",
+  "unlockHeight": 982587,
+  "locktimeRespected": true,
+  "minedFirstBlockAfterUnlock": true,
+  "bytes": 637,
+  "input": {"txid": "54930fefd606712fe62643fdad1a2db6e14f62cdf0dbf13d60b93abb774e767e", "vout": 0, "valueSatoshis": 50000, "sequence": 4294967294},
+  "outputs": [
+    {"n": 0, "sats": 24500, "address": "bitcoincash:qrkmgmrt2gh5432gfzs0gx9gq6c3lg6wngpuh0yk95", "hash160": "edb46c6b522f4ac54848a0f418a806b11fa34e9a"},
+    {"n": 1, "sats": 24500, "address": "bitcoincash:qqj8dxmr40gklc9agc0jj6rq629c3lsejc9ppfl0g0", "hash160": "24769b63abd16fe0bd461f296860d28b88fe1996"}
+  ],
+  "feeSatoshis": 1000,
+  "feeCeiling": 10000,
+  "planMatch": "PASS (scripts-ops/verify-gen3-982587.mjs: single input PASS, outpoint PASS, locktime PASS, outputs PASS, count 2/2 PASS, fee=plan PASS, fee<=ceiling PASS, compareOutputsToPlan PASS)",
+  "balanceCrossCheck": {
+    "op2_qqj8dxmr": {"before": 73500, "after": 98000, "delta": 24500},
+    "op1_qrkmgmrt": {"before": 465286, "after": 489786, "delta": 24500}
+  },
+  "broadcastAt": "2026-12-20T18:42:00Z (tip 982587, exactly at unlock, per Sam)",
+  "result": "ALL CHECKS PASS — settlement CLOSED"
+}
