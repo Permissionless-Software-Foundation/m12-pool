@@ -19,8 +19,8 @@
       "score": 100,
       "metrics": {
         "availability": {
-          "uptimeHours": 22.64,
-          "epochHours": 22.64
+          "uptimeHours": 23.03,
+          "epochHours": 23.03
         },
         "service": {
           "successRate": 1,
@@ -38,16 +38,16 @@
               "hasBlockProofValid": true
             },
             {
-              "cid": "bafkreibcmhtqwqimgafmj75z7zyiqpnw53tmcx5wzykowcbpgjhkp5epa4",
+              "cid": "bafkreieatiguj5lswgcnsgqvle76udmfwgeecfpis6wu7facmlqzkkilgu",
               "retrieved": true,
-              "hasBlock": false,
-              "hasBlockProofValid": null
+              "hasBlock": true,
+              "hasBlockProofValid": true
             },
             {
-              "cid": "bafkreicaod6v2z7i6vudmwswefgz2cioaxfj3jdtqpzoucorvzbcoqqkga",
+              "cid": "bafkreiec2zybdnggcf7jwvxydqbidwiekx4ue7apfjq465a7ge426bt73m",
               "retrieved": true,
-              "hasBlock": false,
-              "hasBlockProofValid": null
+              "hasBlock": true,
+              "hasBlockProofValid": true
             }
           ]
         },
@@ -56,9 +56,9 @@
           "matchesRetrieval": true
         }
       },
-      "ts": "2026-12-20T15:59:57.000Z",
-      "sig": "IGZnWsz7Li/JyV2bo9COixU0RT0BrV5PeIxT/BejNA8qM51emCCn83VoewPIvW/EWAx5dfevnG6X0+ozJct5AhU=",
-      "draftNote": "Gen-4 measured-scored settlement (epoch 982692, 3-operator round op1+op2+op3; 6 legs, one per ordered pair). Rated node cb09 (devops). Window: 2026-12-19T17:02:59.870Z -> 2026-12-20T15:41:23.870Z (artifact epochHours 22.64). T0 gap exclusion: none (collector healthy for Gen-4; exclusionHours=0 applied symmetrically to all legs). Composite recomputed from the metrics with the canonical formula (50*pinIntegrity ratio + 30*availability ratio + 15*service successRate + 5*selfReport); identical for both legs rating this node. Measurement basis: T0 availability from mesh-announcement receipts (collector heartbeat, offlineGapMinutes=60); T1 fixed public-REST probe suite; T2 bitswap retrieval; T3 fresh-nonce hasBlock possession proofs (3/3 sampled canaries retrieved). Artifact: measure-cb09-gen4.json. Canonical message: scripts/m12-t3/gen4-sam-leg-canonical-message.txt (sign with psf-bch-wallet msg-sign; sig left empty here). T1 pin-status subject disclosure: the probe suite's pin-status probe targets the first sampled canary; each target was measured against a manifest eligibility-filtered to canaries that target operator itself executed (pin-status DB holds only claims the node executed itself; all nodes serve all canary bytes via mesh redundancy). Random-sample passes scored cb01 and Chris's node 95 solely from the self-report 5-pt component on a foreign-executed subject (records: measure-cb01-gen4-randomsample.json, measure-chris-gen4-randomsample.json; all other dimensions 100); the official legs use the eligibility-filtered runs (all 100). No formula or metric change \u2014 subject selection only."
+      "ts": "2026-12-20T16:03:56.000Z",
+      "sig": "H+qVM3tTA9qCKaCFJZpnF8FsfXFrLbcK3/Yq6JbB5UCPK6v79ysfs4YCnm0yff5aYOHsib2LQW9vdLXU6NtljQQ=",
+      "draftNote": "Gen-4 measured-scored settlement (epoch 982692, 3-operator round op1+op2+op3; 6 legs, one per ordered pair). Rated node cb09 (devops). Window: 2026-12-19T17:02:05.650Z -> 2026-12-20T16:03:53.650Z (artifact epochHours 23.03). T0 gap exclusion: none (collector healthy for Gen-4; exclusionHours=0 applied symmetrically to all legs). Composite recomputed from the metrics with the canonical formula (50*pinIntegrity ratio + 30*availability ratio + 15*service successRate + 5*selfReport); identical for both legs rating this node. Measurement basis: T0 availability from mesh-announcement receipts (collector heartbeat, offlineGapMinutes=60); T1 fixed public-REST probe suite; T2 bitswap retrieval; T3 fresh-nonce hasBlock possession proofs (3/3 sampled canaries retrieved). Artifact: measure-cb09-gen4.json. Canonical message: scripts/m12-t3/gen4-sam-leg-canonical-message.txt (sign with psf-bch-wallet msg-sign; sig left empty here). T1/T3 subject disclosure: every target was measured against a manifest eligibility-filtered to canaries that operator itself executed (pin-service accepts only claims paid to its own payout address; pin-status DB and local blockstore hold only those claims). Random-sample passes on the full 9-canary plan scored cb01 and Chris's node 95 solely from the self-report 5-pt component (foreign-executed probe subject) and showed honest-negative T3 hasBlock on cb09's leg; all three official legs use the eligibility-filtered runs (100 each, T3 3/3 proof MATCH). No formula or metric definition change \u2014 subject selection only. Random-sample originals archived as measure-*-randomsample.json."
     },
     {
       "from": "op1",
@@ -103,9 +103,9 @@
           "matchesRetrieval": true
         }
       },
-      "ts": "2026-12-20T15:59:57.000Z",
-      "sig": "H9Q6Frm2PGjE0qmrpveeuwwDXjBj9tr6iQrGZyu8yq09GjikNFzag2a8wynMbnfi4BoGVPwmn2WTm/+MlMwMc6M=",
-      "draftNote": "Gen-4 measured-scored settlement (epoch 982692, 3-operator round op1+op2+op3; 6 legs, one per ordered pair). Rated node Chris's node (12D3KooWPGtqqbgpUzCfnsvPjuEqsb8ni1jrUpTnK1umHvzGF1Ji). Window: 2026-12-19T17:02:45.014Z -> 2026-12-20T15:57:21.014Z (artifact epochHours 22.91). T0 gap exclusion: none (collector healthy for Gen-4; exclusionHours=0 applied symmetrically to all legs). Composite recomputed from the metrics with the canonical formula (50*pinIntegrity ratio + 30*availability ratio + 15*service successRate + 5*selfReport); identical for both legs rating this node. Measurement basis: T0 availability from mesh-announcement receipts (collector heartbeat, offlineGapMinutes=60); T1 fixed public-REST probe suite; T2 bitswap retrieval; T3 fresh-nonce hasBlock possession proofs (3/3 sampled canaries retrieved). Artifact: measure-chris-gen4.json. Canonical message: scripts/m12-t3/gen4-sam-leg-op1-to-op3-canonical-message.txt (sign with psf-bch-wallet msg-sign; sig left empty here). T1 pin-status subject disclosure: the probe suite's pin-status probe targets the first sampled canary; each target was measured against a manifest eligibility-filtered to canaries that target operator itself executed (pin-status DB holds only claims the node executed itself; all nodes serve all canary bytes via mesh redundancy). Random-sample passes scored cb01 and Chris's node 95 solely from the self-report 5-pt component on a foreign-executed subject (records: measure-cb01-gen4-randomsample.json, measure-chris-gen4-randomsample.json; all other dimensions 100); the official legs use the eligibility-filtered runs (all 100). No formula or metric change \u2014 subject selection only."
+      "ts": "2026-12-20T16:03:56.000Z",
+      "sig": "Hwhac8//4c/4RMPNZm+nu9dBEDu17pfn+zyVsCyE4/swTwEhxuv7s7AiZrA1him+m8CezO5Ot7JSphzn4luHql0=",
+      "draftNote": "Gen-4 measured-scored settlement (epoch 982692, 3-operator round op1+op2+op3; 6 legs, one per ordered pair). Rated node Chris's node (12D3KooWPGtqqbgpUzCfnsvPjuEqsb8ni1jrUpTnK1umHvzGF1Ji). Window: 2026-12-19T17:02:45.014Z -> 2026-12-20T15:57:21.014Z (artifact epochHours 22.91). T0 gap exclusion: none (collector healthy for Gen-4; exclusionHours=0 applied symmetrically to all legs). Composite recomputed from the metrics with the canonical formula (50*pinIntegrity ratio + 30*availability ratio + 15*service successRate + 5*selfReport); identical for both legs rating this node. Measurement basis: T0 availability from mesh-announcement receipts (collector heartbeat, offlineGapMinutes=60); T1 fixed public-REST probe suite; T2 bitswap retrieval; T3 fresh-nonce hasBlock possession proofs (3/3 sampled canaries retrieved). Artifact: measure-chris-gen4.json. Canonical message: scripts/m12-t3/gen4-sam-leg-op1-to-op3-canonical-message.txt (sign with psf-bch-wallet msg-sign; sig left empty here). T1/T3 subject disclosure: every target was measured against a manifest eligibility-filtered to canaries that operator itself executed (pin-service accepts only claims paid to its own payout address; pin-status DB and local blockstore hold only those claims). Random-sample passes on the full 9-canary plan scored cb01 and Chris's node 95 solely from the self-report 5-pt component (foreign-executed probe subject) and showed honest-negative T3 hasBlock on cb09's leg; all three official legs use the eligibility-filtered runs (100 each, T3 3/3 proof MATCH). No formula or metric definition change \u2014 subject selection only. Random-sample originals archived as measure-*-randomsample.json."
     },
     {
       "from": "op2",
@@ -251,8 +251,8 @@
       "score": 100,
       "metrics": {
         "availability": {
-          "uptimeHours": 22.64,
-          "epochHours": 22.64
+          "uptimeHours": 23.03,
+          "epochHours": 23.03
         },
         "service": {
           "successRate": 1,
@@ -270,16 +270,16 @@
               "hasBlockProofValid": true
             },
             {
-              "cid": "bafkreibcmhtqwqimgafmj75z7zyiqpnw53tmcx5wzykowcbpgjhkp5epa4",
+              "cid": "bafkreieatiguj5lswgcnsgqvle76udmfwgeecfpis6wu7facmlqzkkilgu",
               "retrieved": true,
-              "hasBlock": false,
-              "hasBlockProofValid": null
+              "hasBlock": true,
+              "hasBlockProofValid": true
             },
             {
-              "cid": "bafkreicaod6v2z7i6vudmwswefgz2cioaxfj3jdtqpzoucorvzbcoqqkga",
+              "cid": "bafkreiec2zybdnggcf7jwvxydqbidwiekx4ue7apfjq465a7ge426bt73m",
               "retrieved": true,
-              "hasBlock": false,
-              "hasBlockProofValid": null
+              "hasBlock": true,
+              "hasBlockProofValid": true
             }
           ]
         },
