@@ -2,43 +2,55 @@
   "schema": "m12/canary-manifest/1",
   "epoch": "gen4-982692",
   "createdAt": "2026-12-20T00:06:15.000Z",
-  "note": "Gen-4 three-operator epoch gen4-982692 canary plan — 9 canaries, 3 per operator (op1 Sam/cb01, op2 devops/cb09, op3 Chris's node at 192.168.1.134:5031). Plan only at creation: run-canaries.mjs fills cid + eligibility in place at execution. Routes: canaries 01-03 via the public consumer gateway https://free-bch.fullstack.cash (selection frozen to cb09 → devops; CANARY_STATUS_REST=https://free-bch.fullstack.cash/ipfs); canaries 04-06 via Sam's public facade https://cb01.fullstackbch.nl (CANARY_PIN_SERVICE_URL=https://cb01.fullstackbch.nl + CANARY_STATUS_REST=https://cb01.fullstackbch.nl/ipfs → sam); canaries 07-09 via Chris's public facade https://chris.fullstackbch.nl (CANARY_PIN_SERVICE_URL=https://chris.fullstackbch.nl + CANARY_STATUS_REST=https://chris.fullstackbch.nl/ipfs → chris). The facades are the Production Mode I (2026-12-20) VPS+WireGuard front doors; the LAN routes (http://192.168.1.84:5031 → sam, http://192.168.1.134:5031 → chris) remain the fallback. Each leg's score rests on claims paid to the node it rates. Execution window: 2026-12-20 08:00-14:00 UTC. Funds gate: sam-main balance checked by the script vs estimate (~36,777 sats for 9 canaries) before any spend. Fee-flow disclosure (Gen-2/Gen-3 convention, verified on-chain): the consumer gateway serves its own payment-address and forwards claim execution to the frozen provider — fees settle to the gateway wallet on both routes; composite has no payment term.",
+  "note": "Gen-4 three-operator epoch gen4-982692 canary plan \u2014 9 canaries, 3 per operator (op1 Sam/cb01, op2 devops/cb09, op3 Chris's node at 192.168.1.134:5031). Plan only at creation: run-canaries.mjs fills cid + eligibility in place at execution. Routes: canaries 01-03 via the public consumer gateway https://free-bch.fullstack.cash (selection frozen to cb09 \u2192 devops; CANARY_STATUS_REST=https://free-bch.fullstack.cash/ipfs); canaries 04-06 via Sam's public facade https://cb01.fullstackbch.nl (CANARY_PIN_SERVICE_URL=https://cb01.fullstackbch.nl + CANARY_STATUS_REST=https://cb01.fullstackbch.nl/ipfs \u2192 sam); canaries 07-09 via Chris's public facade https://chris.fullstackbch.nl (CANARY_PIN_SERVICE_URL=https://chris.fullstackbch.nl + CANARY_STATUS_REST=https://chris.fullstackbch.nl/ipfs \u2192 chris). The facades are the Production Mode I (2026-12-20) VPS+WireGuard front doors; the LAN routes (http://192.168.1.84:5031 \u2192 sam, http://192.168.1.134:5031 \u2192 chris) remain the fallback. Each leg's score rests on claims paid to the node it rates. Execution window: 2026-12-20 08:00-14:00 UTC. Funds gate: sam-main balance checked by the script vs estimate (~36,777 sats for 9 canaries) before any spend. Fee-flow disclosure (Gen-2/Gen-3 convention, verified on-chain): the consumer gateway serves its own payment-address and forwards claim execution to the frozen provider \u2014 fees settle to the gateway wallet on both routes; composite has no payment term.",
   "canaries": [
     {
       "name": "canary-gen4-982692-01.bin",
       "sizeBytes": 65536,
-      "cid": null,
-      "eligibility": {}
+      "cid": "bafkreieatiguj5lswgcnsgqvle76udmfwgeecfpis6wu7facmlqzkkilgu",
+      "eligibility": {
+        "devops": true
+      }
     },
     {
       "name": "canary-gen4-982692-02.bin",
       "sizeBytes": 98304,
-      "cid": null,
-      "eligibility": {}
+      "cid": "bafkreibjhmp6pyoixsfz3x6vzea7r2bwywyjrwgexql3yk5p5vtyn3t4ue",
+      "eligibility": {
+        "devops": true
+      }
     },
     {
       "name": "canary-gen4-982692-03.bin",
       "sizeBytes": 131072,
-      "cid": null,
-      "eligibility": {}
+      "cid": "bafkreiec2zybdnggcf7jwvxydqbidwiekx4ue7apfjq465a7ge426bt73m",
+      "eligibility": {
+        "devops": true
+      }
     },
     {
       "name": "canary-gen4-982692-04.bin",
       "sizeBytes": 65536,
-      "cid": null,
-      "eligibility": {}
+      "cid": "bafkreihu4zkbr26fkdd2pc2olen6k4r5ucf2zcvk3kq73yd3zecybf4cji",
+      "eligibility": {
+        "sam": true
+      }
     },
     {
       "name": "canary-gen4-982692-05.bin",
       "sizeBytes": 98304,
-      "cid": null,
-      "eligibility": {}
+      "cid": "bafkreih4bzwgf7iirajr66uoerbtpjabjfnfwl57zictibbsk3ll43rfym",
+      "eligibility": {
+        "sam": true
+      }
     },
     {
       "name": "canary-gen4-982692-06.bin",
       "sizeBytes": 131072,
-      "cid": null,
-      "eligibility": {}
+      "cid": "bafkreiedftdwwm7kiezue7sfjzwrze55lraflbq4xaixjzgiybcw7rm2fy",
+      "eligibility": {
+        "sam": true
+      }
     },
     {
       "name": "canary-gen4-982692-07.bin",

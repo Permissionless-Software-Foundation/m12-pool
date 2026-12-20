@@ -2,7 +2,7 @@
   "schema": "m12/canary-manifest/1",
   "epoch": "gen3-982587",
   "createdAt": "2026-12-18T20:35:00.000Z",
-  "note": "Gen-3 (2-day epoch 982587) canary plan — plan only at creation; run-canaries.mjs fills cid + eligibility in place at execution. Operator split (same pattern as Gen-2, Chris-approved measured-epoch flow): canaries 1-3 route via the public consumer gateway (selection frozen to cb09) so payments land on devops' node; canaries 4-6 route LAN-direct to cb01 so payments land on Sam's node. Each leg's score rests on claims paid to the node it rates. Execution (window 12-18 18:55Z → unlock 982,587): canaries 1-3 with CANARY_PIN_SERVICE_URL=https://free-bch.fullstack.cash CANARY_STATUS_REST=https://free-bch.fullstack.cash/ipfs, canaries 4-6 with defaults (LAN 192.168.1.84:5031). Funds gate: sam-main balance vs estimate before any spend. Fee-flow disclosure (Gen-2 precedent, verified on-chain): consumer gateway serves its own payment-address (cb01 payout wallet) and forwards claim execution to the frozen provider — fees settle to the gateway wallet on both routes; composite has no payment term.",
+  "note": "Gen-3 (2-day epoch 982587) canary plan \u2014 plan only at creation; run-canaries.mjs fills cid + eligibility in place at execution. Operator split (same pattern as Gen-2, Chris-approved measured-epoch flow): canaries 1-3 route via the public consumer gateway (selection frozen to cb09) so payments land on devops' node; canaries 4-6 route LAN-direct to cb01 so payments land on Sam's node. Each leg's score rests on claims paid to the node it rates. Execution (window 12-18 18:55Z \u2192 unlock 982,587): canaries 1-3 with CANARY_PIN_SERVICE_URL=https://free-bch.fullstack.cash CANARY_STATUS_REST=https://free-bch.fullstack.cash/ipfs, canaries 4-6 with defaults (LAN 192.168.1.84:5031). Funds gate: sam-main balance vs estimate before any spend. Fee-flow disclosure (Gen-2 precedent, verified on-chain): consumer gateway serves its own payment-address (cb01 payout wallet) and forwards claim execution to the frozen provider \u2014 fees settle to the gateway wallet on both routes; composite has no payment term.",
   "canaries": [
     {
       "name": "canary-gen3-982587-01.bin",
@@ -31,7 +31,7 @@
     {
       "name": "canary-gen3-982587-04.bin",
       "sizeBytes": 163840,
-      "cid": null,
+      "cid": "bafkreieikhkjbhz4bjm5ujmfxm54mkcx2pjvkumg4lcyyre6by5a2lwhxi",
       "eligibility": {
         "sam": true
       }
