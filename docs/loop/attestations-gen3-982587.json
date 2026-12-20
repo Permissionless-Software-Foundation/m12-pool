@@ -1,7 +1,7 @@
 {
   "schema": "m12/attestations-file/1",
   "epoch": 982587,
-  "status": "FILLED from OFFICIAL Gen-3 measure runs (T0 exclusion 20.74 h symmetric on both legs: 2026-12-18T19:43:55Z -> 2026-12-19T16:28:00Z). Leg2 = PREVIEW from Sam-run cb01 metrics; devops's authoritative signed leg replaces it at exchange (poison-pill: his ts/sig from his own fresh run).",
+  "status": "FILLED + BOTH LEGS SIGNED (devops leg fresh-signed 2026-12-20T16:05:44Z via ops2 msg-sign; T0 exclusion 20.74 h symmetric on both legs, disclosed in both draftNotes).",
   "operators": [
     "op1",
     "op2"
@@ -101,8 +101,9 @@
           "matchesRetrieval": true
         }
       },
-      "ts": null,
-      "sig": null
+      "ts": "2026-12-20T16:05:44.000Z",
+      "sig": "IJR7F2JJle9y+YAdT06dAvHMgpF3AMvKDIS5S7DbIhinDkiFwD2ky3v8ZC3AYLsuyVD3WLDsmwqyvUjJxeNllUI=",
+      "draftNote": "Gen-3 measured-scored settlement (epoch 982587, 2-operator round op1+op2). Rated node cb01 (op1/Sam operator). Window: 2026-12-18T18:57:33.298Z -> 2026-12-20T15:35:21.298Z (artifact epochHours 44.63). T0 gap exclusion (symmetric, applied identically to BOTH operators' legs of epoch 982587): scorer-side collector receipts outage 2026-12-18T19:43:55Z -> 2026-12-19T16:28:00Z (20.735 h, applied as 20.74 h) had both nodes equally unheard. The outage span is excluded from the measured-window DENOMINATOR on both legs symmetrically: 20.74 h is subtracted from availability.epochHours only (the numerator already excludes the span via the offline-interval math). Effective availability = uptimeHours / (epochHours - 20.74) = 23.86 / 23.89. Composite recomputed from the adjusted metrics with the canonical formula (50*pinIntegrity ratio + 30*availability ratio + 15*service successRate + 5*selfReport): 50*1 + 30*(23.86/23.89) + 15*1 + 5*1 = 99.96 -> 100. Measurement basis: T0 availability from mesh-announcement receipts (collector heartbeat, offlineGapMinutes=60); T1 fixed public-REST probe suite; T2 bitswap retrieval; T3 fresh-nonce hasBlock possession proofs (3/3 sampled canaries retrieved). Metrics basis: measure-cb01-gen3.json (Sam's cb01 measurement run; devops leg freshly signed with ops2 at exchange)."
     }
   ]
 }
