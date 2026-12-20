@@ -1,0 +1,108 @@
+{
+  "schema": "m12/attestations-file/1",
+  "epoch": 982587,
+  "status": "FILLED from OFFICIAL Gen-3 measure runs (T0 exclusion 20.74 h symmetric on both legs: 2026-12-18T19:43:55Z -> 2026-12-19T16:28:00Z). Leg2 = PREVIEW from Sam-run cb01 metrics; devops's authoritative signed leg replaces it at exchange (poison-pill: his ts/sig from his own fresh run).",
+  "operators": [
+    "op1",
+    "op2"
+  ],
+  "idMap": {
+    "op1": "023f69127cbfa511ab771bd7ee7930739106a733755da0f096a34c0859b91c4fad",
+    "op2": "02b11781201b6fe79ff547258b5cbf8cb313d9e21ea1731e4da7209ec8c3e708ab"
+  },
+  "attestations": [
+    {
+      "from": "op1",
+      "to": "op2",
+      "score": 100,
+      "metrics": {
+        "availability": {
+          "uptimeHours": 23.89,
+          "epochHours": 23.89
+        },
+        "service": {
+          "successRate": 1,
+          "probeCount": 2,
+          "probePassCount": 2
+        },
+        "pinIntegrity": {
+          "sampledCount": 3,
+          "retrievedCount": 3,
+          "results": [
+            {
+              "cid": "bafkreidxf3mojz5ynhr5wmffknlnds7i4xtdayxb7bjj4m73rsmldlhbcm",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            },
+            {
+              "cid": "bafkreieikhkjbhz4bjm5ujmfxm54mkcx2pjvkumg4lcyyre6by5a2lwhxi",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            },
+            {
+              "cid": "bafkreifc3htni3apfhv54vsjw3o6om5f57er2ztnvv3v4imd66xwk76dm4",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            }
+          ]
+        },
+        "selfReport": {
+          "claimedPinned": true,
+          "matchesRetrieval": true
+        }
+      },
+      "ts": "2026-12-20T15:57:28.000Z",
+      "sig": "H4x2Wr2CH1dSnUiYZYawiQkTK70t32DxJV3AaUfPY4P0UMEXG8VZ1OFlbcz+VvdwRPFDxiPgByJo3CTyXxvPsI4=",
+      "draftNote": "Gen-3 measured-scored settlement (epoch 982587, 2-operator round op1+op2). Rated node cb09 (devops operator). Window: 2026-12-18T18:57:33.298Z -> 2026-12-20T15:35:21.298Z (artifact epochHours 44.63). T0 gap exclusion (symmetric, applied identically to BOTH operators' legs of epoch 982587): scorer-side collector receipts outage 2026-12-18T19:43:55Z -> 2026-12-19T16:28:00Z (20.735 h, applied as 20.74 h) had both nodes equally unheard. The outage span is excluded from the measured-window DENOMINATOR on both legs symmetrically: 20.74 h is subtracted from availability.epochHours only (the numerator already excludes the span via the offline-interval math: no receipts recorded during the outage = no node downtime attributed, scorer-side, both nodes equally unheard). Effective availability = uptimeHours / (epochHours - 20.74) = 23.89 / 23.89 (from artifact 24.194 / 44.63; uptimeHours unchanged except clamped to epochAfter so ratio <= 1; epochHours clamped at 0). Composite recomputed from the adjusted metrics with the canonical formula (50*pinIntegrity ratio + 30*availability ratio + 15*service successRate + 5*selfReport). Measurement basis: T0 availability from mesh-announcement receipts (collector heartbeat, offlineGapMinutes=60); T1 fixed public-REST probe suite; T2 bitswap retrieval; T3 fresh-nonce hasBlock possession proofs (3/3 sampled canaries retrieved). Artifact: measure-cb09-gen3.json."
+    },
+    {
+      "from": "op2",
+      "to": "op1",
+      "score": 100,
+      "metrics": {
+        "availability": {
+          "uptimeHours": 23.86,
+          "epochHours": 23.89
+        },
+        "service": {
+          "successRate": 1,
+          "probeCount": 2,
+          "probePassCount": 2
+        },
+        "pinIntegrity": {
+          "sampledCount": 3,
+          "retrievedCount": 3,
+          "results": [
+            {
+              "cid": "bafkreidxf3mojz5ynhr5wmffknlnds7i4xtdayxb7bjj4m73rsmldlhbcm",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            },
+            {
+              "cid": "bafkreieikhkjbhz4bjm5ujmfxm54mkcx2pjvkumg4lcyyre6by5a2lwhxi",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            },
+            {
+              "cid": "bafkreiaduaenzxgw76knth4rgatylsvr27eclfueq3i2wpv7nfqwp4ekxa",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            }
+          ]
+        },
+        "selfReport": {
+          "claimedPinned": true,
+          "matchesRetrieval": true
+        }
+      },
+      "ts": null,
+      "sig": null
+    }
+  ]
+}
