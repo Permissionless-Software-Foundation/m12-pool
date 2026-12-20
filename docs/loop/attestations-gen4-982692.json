@@ -244,8 +244,9 @@
           "matchesRetrieval": true
         }
       },
-      "ts": null,
-      "sig": null
+      "ts": "2026-12-20T16:15:00.000Z",
+      "sig": "HwbANn9rO6JBxAQ59Xza4bIgQyt3KDcfiMwi55YMwcBuDJb3ZQeGPsYveadKodeW4mhuJfx6TnVhbmASZMMWv98=",
+      "draftNote": " Rated node cb01 (op1/Sam operator); artifact measure-cb01-gen4.json. Gen-4 measured-scored settlement (epoch 982692, 3-operator round op1+op2+op3). T0 gap exclusion: none (collector healthy for Gen-4; exclusionHours=0 applied symmetrically to all legs). Composite recomputed from the metrics with the canonical formula (50*pinIntegrity ratio + 30*availability ratio + 15*service successRate + 5*selfReport). Measurement basis: T0 availability from mesh-announcement receipts (collector heartbeat, offlineGapMinutes=60); T1 fixed public-REST probe suite; T2 bitswap retrieval; T3 fresh-nonce hasBlock possession proofs (3/3 proof MATCH). T1/T3 subject disclosure: every target was measured against a manifest eligibility-filtered to canaries that operator itself executed (pin-service accepts only claims paid to its own payout address; pin-status DB and local blockstore hold only those claims). Random-sample passes on the full 9-canary plan scored cb01 and Chris's node 95 solely from the self-report 5-pt component (foreign-executed probe subject) and showed honest-negative T3 hasBlock on cb09's leg; all three official legs use the eligibility-filtered runs (100 each, T3 3/3 proof MATCH). No formula or metric definition change \u2014 subject selection only. Random-sample originals archived as measure-*-randomsample.json. Signer: op3 Chris (msg-sign ts 2026-12-20T16:15:00.000Z)."
     },
     {
       "from": "op3",
@@ -290,8 +291,9 @@
           "matchesRetrieval": true
         }
       },
-      "ts": null,
-      "sig": null
+      "ts": "2026-12-20T16:15:00.000Z",
+      "sig": "H6VOZV8coh8CnmyVRZnTN2rqkjBUsEhtz+bTlpPA1ek3FblmWR0JSSP01LK5assFNiO/MB8zJ50mC3pvAxsnhJw=",
+      "draftNote": " Rated node cb09 (op2/devops operator); artifact measure-cb09-gen4.json. Gen-4 measured-scored settlement (epoch 982692, 3-operator round op1+op2+op3). T0 gap exclusion: none (collector healthy for Gen-4; exclusionHours=0 applied symmetrically to all legs). Composite recomputed from the metrics with the canonical formula (50*pinIntegrity ratio + 30*availability ratio + 15*service successRate + 5*selfReport). Measurement basis: T0 availability from mesh-announcement receipts (collector heartbeat, offlineGapMinutes=60); T1 fixed public-REST probe suite; T2 bitswap retrieval; T3 fresh-nonce hasBlock possession proofs (3/3 proof MATCH). T1/T3 subject disclosure: every target was measured against a manifest eligibility-filtered to canaries that operator itself executed (pin-service accepts only claims paid to its own payout address; pin-status DB and local blockstore hold only those claims). Random-sample passes on the full 9-canary plan scored cb01 and Chris's node 95 solely from the self-report 5-pt component (foreign-executed probe subject) and showed honest-negative T3 hasBlock on cb09's leg; all three official legs use the eligibility-filtered runs (100 each, T3 3/3 proof MATCH). No formula or metric definition change \u2014 subject selection only. Random-sample originals archived as measure-*-randomsample.json. Signer: op3 Chris (msg-sign ts 2026-12-20T16:15:00.000Z)."
     }
   ]
 }
