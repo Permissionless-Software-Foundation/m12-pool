@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { binToHex, hash160, hexToBin } from '@bitauth/libauth'
-import { GEN0_LOOP, makeLoopConfig, p2pkhAddress } from '../src/loop/config.ts'
+import { binToHex, decodeCashAddress, hash160, hexToBin } from '@bitauth/libauth'
+import { GEN0_LOOP, GEN5_CONTRACT_TYPE, makeLoopConfig, p2pkhAddress } from '../src/loop/config.ts'
 import { REAL_PUBKEYS } from '../src/lib/pool.ts'
 import { aggregateScores, loadAttestationsFile, planFromJson } from '../src/loop/aggregate.ts'
 import { buildSettlement } from '../src/loop/build.ts'
@@ -17,8 +17,10 @@ import {
 // ---------------------------------------------------------------------------
 // Gen-5 direct-to-contract gather settlement builder (PARAMETERIZED)
 //
-// Gen-5 pays user pin fees straight to the shared M12Pool P2SH address, so the
-// pool holds N covenant UTXOs at settlement time. This script:
+// Gen-5 pays user pin fees straight to the shared M12Pool32 P2SH32 address
+// (hash256 self-reference), so the pool holds N covenant UTXOs at settlement
+// time and the announced pool address is the mainnet P2SH32 form the
+// pin-service pool-registry adapter requires. This script:
 //   (a) fetches ALL UTXOs at the given pool address (fulcrum, or --utxos file)
 //   (b) aggregates the epoch 80% operators / 20% treasury (2000 bps)
 //   (c) builds ONE gather settlement tx spending every pool UTXO
@@ -36,8 +38,9 @@ const USAGE = `usage: tsx scripts-ops/build-gen5-pool.mjs <plan.json|attestation
 
 Required:
   --params <file>              Gen-5 contract params JSON (see docs/loop/gen5-pool.TEMPLATE.json)
-  --pool-address <cashaddr>    expected Gen-5 pool P2SH address (hard-asserted)
-  --script-hash <hex>          expected Gen-5 pool scriptHash (hard-asserted)
+  --pool-address <cashaddr>    expected Gen-5 pool P2SH32 address (hard-asserted)
+  --script-hash <hex>          expected Gen-5 pool scriptHash, 64 hex (hash256 of the
+                               redeem script, hard-asserted)
 
 Options:
   --operators <list>           comma-separated ops when the legs file does not declare them
@@ -153,16 +156,27 @@ async function main() {
   const EXPECTED_SCRIPT_HASH = flags['script-hash'] ?? paramsConfig.expectedScriptHash
   if (!EXPECTED_POOL_ADDRESS) fail('--pool-address <cashaddr> is required')
   if (!EXPECTED_SCRIPT_HASH) fail('--script-hash <hex> is required')
-  if (!/^[0-9a-f]{40}$/.test(EXPECTED_SCRIPT_HASH.toLowerCase())) {
-    fail(`--script-hash must be 40 lowercase hex chars, got ${EXPECTED_SCRIPT_HASH}`)
+  if (!/^[0-9a-f]{64}$/.test(EXPECTED_SCRIPT_HASH.toLowerCase())) {
+    fail(
+      `--script-hash must be 64 lowercase hex chars (P2SH32 hash256 of the redeem script), ` +
+        `got ${EXPECTED_SCRIPT_HASH}`,
+    )
   }
 
-  // The pool's script hash is committed in its P2SH address: assert they agree
+  // The pool's P2SH32 script hash is committed in its address: assert the
+  // address is mainnet P2SH32 (32-byte payload) and agrees with --script-hash
   // before doing any network work (catches a copy/paste mix-up early).
   {
-    const decoded = await import('@bitauth/libauth').then((m) => m.decodeCashAddress(EXPECTED_POOL_ADDRESS))
+    const decoded = decodeCashAddress(EXPECTED_POOL_ADDRESS)
     if (typeof decoded === 'string') fail(`--pool-address is invalid: ${decoded}`)
-    if (!String(decoded.type).startsWith('p2sh')) fail('--pool-address must be a P2SH address')
+    if (decoded.prefix !== 'bitcoincash') fail(`--pool-address must be a mainnet (bitcoincash:) address`)
+    if (decoded.type !== 'p2sh') fail('--pool-address must be a P2SH address')
+    if (decoded.payload.length !== 32) {
+      fail(
+        `--pool-address must be P2SH32 (32-byte payload), got ${decoded.payload.length} bytes ` +
+          '(P2SH20 is not accepted by the pin-service pool registry)',
+      )
+    }
     const addressHash = binToHex(decoded.payload)
     if (addressHash !== EXPECTED_SCRIPT_HASH.toLowerCase()) {
       fail(`ASSERTION FAILED: pool address hash ${addressHash} != --script-hash ${EXPECTED_SCRIPT_HASH}`)
@@ -197,6 +211,7 @@ async function main() {
   })
   const config = makeLoopConfig({
     label: typeof flags.label === 'string' ? flags.label : 'gen5-gather',
+    contractType: GEN5_CONTRACT_TYPE,
     params: {
       op1: paramsConfig.op1,
       op2: paramsConfig.op2,
@@ -232,6 +247,15 @@ async function main() {
       `ASSERTION FAILED: derived pool address ${config.poolAddress} != expected ${EXPECTED_POOL_ADDRESS}`,
     )
   }
+  if (config.contractType !== 'p2sh32') {
+    throw new Error(`ASSERTION FAILED: derived contractType ${config.contractType} != p2sh32`)
+  }
+  if (config.lockingBytecodeHex !== `aa20${EXPECTED_SCRIPT_HASH.toLowerCase()}87`) {
+    throw new Error(
+      `ASSERTION FAILED: derived locking bytecode ${config.lockingBytecodeHex} != ` +
+        `aa20${EXPECTED_SCRIPT_HASH.toLowerCase()}87 (expected P2SH32 form)`,
+    )
+  }
   if (typeof flags['window-open-height'] === 'string') {
     const expectedOpen = BigInt(flags['window-open-height'])
     if (config.windowOpenHeight !== expectedOpen) {
@@ -241,8 +265,8 @@ async function main() {
       )
     }
   }
-  console.log('pool address:', config.poolAddress)
-  console.log('scriptHash:', config.scriptHash)
+  console.log('pool address:', config.poolAddress, '(P2SH32 mainnet)')
+  console.log('scriptHash:', config.scriptHash, '(hash256)')
   console.log('windowOpenHeight:', config.windowOpenHeight)
 
   // Plan: a plan JSON or an attestations/legs file.

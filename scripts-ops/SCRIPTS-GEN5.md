@@ -2,20 +2,78 @@
 
 Gen-5 changes how the M12 pool is funded. Instead of one treasury-funded UTXO
 per epoch's fresh contract instance, user pin fees are paid **directly to the
-shared M12Pool contract address**. Fees therefore accumulate there as multiple
+shared M12Pool pool address**. Fees therefore accumulate there as multiple
 covenant UTXOs. At settlement time the aggregator gathers **all** pool UTXOs
 into a single transaction:
 
 ```
-sumIn  = value of EVERY pool UTXO (all tx.inputs, all unlocked by M12Pool)
+sumIn  = value of EVERY pool UTXO (all tx.inputs, all unlocked by M12Pool32)
 sumOut = 80% of (sumIn - fee) to operators by score, 20% to treasury
 fee    = sumIn - sumOut  (must clear 1 sat/B and stay <= feeCeiling 10,000)
 ```
 
-The contract already enforces the gather rules (`src/contracts/M12Pool.cash`:
-every input must be this exact pool, `sumIn`/`sumOut` are computed over all
-inputs/outputs, fee `0 <= fee <= feeCeiling`). **No contract change was needed**
-— only the settlement builder and aggregation split were extended.
+## P2SH32 covenant variant (Gen-5 deployable address)
+
+Gen-5 uses a **P2SH32** covenant variant — `src/contracts/M12Pool32.cash`
+(artifact `src/contracts/artifacts/M12Pool32.json`) — because the pin-service
+pool-registry adapter only accepts announced pool addresses that are mainnet
+P2SH32 cashaddrs. Verified in `ipfs-file-pin-service`:
+
+- `src/adapters/pool-registry.js:415-423` (`_validateRecord`):
+
+  ```js
+  // A pool deposit address is a CashScript P2SH32 contract on mainnet.
+  const pool = decodeMainnetAddress(decoded.poolCashAddr)
+  if (pool.type !== 1 || pool.addressType !== 'P2SH32') {
+    throw new Error(`poolCashAddr must be a P2SH32 address with a 32-byte hash; got ${pool.addressType} with a ${pool.hash.length / 2}-byte hash`)
+  }
+  ```
+
+- `src/use-cases/bch-payment.js:215-224` (`decodeMainnetAddress`) only gates the
+  network (`bitcoincash:`); the type/size gate lives in `decodeCashAddress`
+  (`addressType = type === 0 ? 'P2PKH' : 'P2SH' + declaredHashLength`, where
+  size bits `3` = 32 bytes).
+- `psffpp-payments/lib/pool-registry/psp1-codec.js:16` documents that P2SH32
+  addresses are accepted on the wire (the codec itself only checks prefix and
+  charset); the adapter enforces P2SH32 on top. `src/loop/psp1.ts`
+  (`validatePoolAddressMainnetP2sh32` / `validatePsp1Record`) mirrors the
+  adapter exactly, so the publisher fails closed before building something the
+  registry would skip. The enforcement is justified by the adapter.
+
+**What P2SH32 actually is** (confirmed against the installed primitives):
+
+- P2SH32 script hash = **`hash256` = double SHA-256** of the redeem script
+  (`@bitauth/libauth` `hash256`, and CashScript's
+  `node_modules/cashscript/dist/utils.js:245`:
+  `const scriptHash = (addressType === 'p2sh20') ? hash160(scriptBytecode) : hash256(scriptBytecode);`).
+  It is **not** hash160.
+- Locking bytecode = `OP_HASH256 <32-byte hash> OP_EQUAL` = `aa20<hash256>87`
+  (cashc `GenerateTargetTraversal.js:680-692` emits `aa20` for
+  `LockingBytecodeP2SH32`; the contract writes
+  `new LockingBytecodeP2SH32(hash256(this.activeBytecode))`).
+- CashAddr version byte for P2SH32 is `11` (type `p2sh` = 1, size bits `3` =
+  32 bytes; `@bitauth/libauth` `CashAddressVersionByte.p2sh32 = 11`).
+
+The spend path is **identical** to `M12Pool.cash` (Gen-0..4, P2SH20): same
+2-of-3 threshold, CLTV floor, multi-input gather, conservation + fee ceiling,
+output whitelist (operators + treasury, `bytes20` treasury), carryOver path,
+`0x61` sighash and no-token rules. Only the self-reference derivation changed:
+
+```cashscript
+// M12Pool.cash   (Gen-0..4, P2SH20 — unchanged)
+bytes own = new LockingBytecodeP2SH20(hash160(this.activeBytecode));
+// M12Pool32.cash (Gen-5, P2SH32)
+bytes own = new LockingBytecodeP2SH32(hash256(this.activeBytecode));
+```
+
+The compiled redeem scripts are the same length; they differ in exactly three
+bytes (`a9 14 a9` -> `aa 20 aa`). `M12Pool.cash` stays P2SH20 so Gen-1..4
+addresses, records and transactions are untouched.
+
+The P2SH32 covenant enforces the gather rules (every input must be this exact
+pool, `sumIn`/`sumOut` are computed over all inputs/outputs, fee
+`0 <= fee <= feeCeiling`); the settlement builder and aggregation split were
+extended alongside it.
 
 ## Flow
 
@@ -27,7 +85,9 @@ fund  ──►  fees accumulate  ──►  gather settle  ──►  80% ops /
 
 ```bash
 tsx scripts-ops/gen5-address.mjs docs/loop/gen5-pool.TEMPLATE.json
-#   -> scriptHash, poolAddress, windowOpenHeight (fill template / pass flags)
+#   -> contractType "p2sh32", scriptHash (64 hex = hash256 of the redeem script),
+#      poolAddress (bitcoincash:p... P2SH32), lockingBytecode (aa20<hash256>87),
+#      windowOpenHeight
 
 tsx scripts-ops/fund-gen5-pool.mjs m12-treasury <pool-address> <amount-sats> \
     --wallet-dir ../.wallets \
@@ -35,10 +95,13 @@ tsx scripts-ops/fund-gen5-pool.mjs m12-treasury <pool-address> <amount-sats> \
     [--out out/gen5/fund.hex] [--broadcast]
 ```
 
-- Plain **P2PKH -> P2SH** tx from the treasury key
+- `gen5-address.mjs` derives the **P2SH32** pool address and hard-asserts the
+  form: 64-hex `scriptHash`, `lockingBytecode == aa20<scriptHash>87`, and a
+  mainnet cashaddr whose 32-byte payload equals `scriptHash`.
+- Plain **P2PKH -> P2SH32** tx from the treasury key
   (`m12-treasury.json` in `/home/sam/work/repos/.wallets` by default, read-only)
-  paying `<amount-sats>` to the Gen-5 M12Pool P2SH address; change goes back to
-  the treasury P2PKH.
+  paying `<amount-sats>` to the Gen-5 M12Pool32 P2SH32 address; change goes back
+  to the treasury P2PKH.
 - Treasury UTXOs are fetched from the fulcrum endpoint
   `https://bch.fullstack.cash/v6/fulcrum/utxos/<cashaddr>`
   (`--utxos <file>` reads a cached response instead, for offline dry runs).
@@ -75,6 +138,9 @@ tsx scripts-ops/combine-gen5-pool.mjs out/gen5 <sig1-list> <sig2-list> \
     [--out out/gen5/final.hex] [--broadcast]
 ```
 
+- `--script-hash` is the **64-hex P2SH32 hash256** of the redeem script; the
+  scripts reject a 40-hex P2SH20 hash, a non-P2SH32 `--pool-address`, or a
+  `aa20..87` mismatch.
 - `build-gen5-pool.mjs`:
   - (a) fetches ALL UTXOs at the pool address via fulcrum
     (`/v6/fulcrum/utxos/<cashaddr>`); rejects token-bearing entries.
@@ -83,9 +149,9 @@ tsx scripts-ops/combine-gen5-pool.mjs out/gen5 <sig1-list> <sig2-list> \
     largest-remainder operator split; ties op1 -> op2 -> op3).
   - (c) builds ONE settlement tx spending every pool UTXO; each input carries
     the same 2-of-3 unlock (`op1+op2`, `0x61` ALL|UTXOS|FORKID sighash).
-  - (d) hard-asserts derived `scriptHash` + `poolAddress` (same ASSERTION
-    FAILED pattern as `build-gen3-982587.mjs`) and optionally
-    `--window-open-height`.
+  - (d) hard-asserts derived P2SH32 `scriptHash` (64 hex) + `poolAddress` +
+    `aa20<scriptHash>87` locking bytecode (same ASSERTION FAILED pattern as
+    `build-gen3-982587.mjs`) and optionally `--window-open-height`.
   - (e) re-reads the written `unsigned-tx.hex` and runs
     `validateSettlementTx` — PASS required. **Never broadcasts.**
 - `sign-gen5-pool.mjs`: reads `unsigned-tx.hex` + `plan.json` (the plan's
@@ -96,6 +162,29 @@ tsx scripts-ops/combine-gen5-pool.mjs out/gen5 <sig1-list> <sig2-list> \
   embedded keys (per-input sighashes differ because `0x61` commits to the input
   index + all source outputs), evaluates the finished tx with the offline BCH
   2026 VM, prints the final hex. **Broadcast requires explicit `--broadcast`.**
+
+### 3b. Offline end-to-end dry run
+
+```bash
+tsx scripts-ops/dryrun-gen5.mjs
+```
+
+With throwaway keys and **NO network / NO broadcast** it walks the whole Gen-5
+P2SH32 flow and prints a PASS/FAIL verdict per stage:
+
+1. publish a PSP1 genesis announcement (controller = throwaway key),
+   re-decoded + `validatePsp1Record` + offline BCH 2026 VM evaluation;
+2. build the funding tx (treasury-style throwaway P2PKH -> P2SH32 pool);
+3. simulate 3 pin-fee payments INTO the pool address (3 covenant UTXOs of
+   different tiny values);
+4. build the gather settlement (1 principal + 3 fee UTXOs) with the 80/20 split;
+5. sign every input (`op1` + `op2` throwaway, sighash `0x61`);
+6. combine -> `validateSettlementTx` PASS;
+7. BCH 2026 VM ACCEPT on the gather settlement.
+
+Every P2SH32 form is hard-asserted (`contractType == 'p2sh32'`,
+`lockingBytecode == aa20<scriptHash>87`, 32-byte address payload) and the
+throwaway private keys are never printed or written.
 
 ### 4. Payout split (80/20)
 
@@ -125,11 +214,14 @@ gather at ~16-17 inputs; consolidate earlier if the pool approaches that.
 
 `docs/loop/gen5-pool.TEMPLATE.json` holds PUBLIC deploy params only
 (`op1/op2/op3` pubkeys, treasury hash160, `windowStart`, `window`,
-`feeCeiling`) plus expected `poolAddress`/`scriptHash`. Fill in the epoch's
-window, derive the address with `gen5-address.mjs`, then pass the file via
-`--params` to build/sign/combine. No keys, wallets, or signed real transactions
-are ever committed or broadcast by these scripts unless `--broadcast` is passed
-explicitly.
+`feeCeiling`) plus expected `poolAddress`/`scriptHash` (the P2SH32 forms for
+Gen-5). Fill in the epoch's window, derive the address with `gen5-address.mjs`,
+then pass the file via `--params` to build/sign/combine. The artifact variant is
+selected by `contractType: 'p2sh32'` (`GEN5_CONTRACT_TYPE` in
+`src/loop/config.ts`); legacy Gen-0..4 configs default to `'p2sh20'` and their
+addresses/plan JSON/tx bytes are unchanged. No keys, wallets, or signed real
+transactions are ever committed or broadcast by these scripts unless
+`--broadcast` is passed explicitly.
 
 ## Registry tier (PSP1)
 
@@ -159,6 +251,12 @@ ZERO`). Never hand-roll the script: `encodeAnnouncement()` /
 `decodeAnnouncement()` live in `src/loop/psp1.ts` (a frozen-vector-pinned port
 of the `psffpp-payments` codec, which pin-service imports).
 
+**`poolCashAddr` must be the Gen-5 P2SH32 address** derived by
+`gen5-address.mjs` (or the equivalent P2SH20 `M12Pool.cash` address would be
+rejected by the adapter). `validatePoolAddressMainnetP2sh32()` rejects P2SH20,
+P2PKH, testnet and mixed-case addresses with distinct errors; the publisher
+refuses to build an announcement the registry would skip.
+
 ### 1. Publish an announcement
 
 ```bash
@@ -182,7 +280,8 @@ tsx scripts-ops/publish-psp1.mjs ... --prev-txid ZERO --broadcast
 ```
 
 - Inputs: `--controller-wallet <name>` (wallet JSON in `/home/sam/work/repos/.wallets`
-  by default, read-only), `--pool-address <bitcoincash:p... P2SH32>`,
+  by default, read-only), `--pool-address <bitcoincash:p... P2SH32 — the Gen-5
+  M12Pool32 address from gen5-address.mjs>`,
   `--sats-per-mb <int>`, `--valid-from <block height>`,
   `--prev-txid <previous txid|ZERO>` (or `--genesis`), optional `--fee`
   (sats, default `600`), `--prev-valid-from <height>`, `--wallet-dir`,

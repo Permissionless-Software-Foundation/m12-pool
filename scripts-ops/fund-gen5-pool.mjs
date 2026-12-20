@@ -35,7 +35,7 @@ const USAGE = `usage: tsx scripts-ops/fund-gen5-pool.mjs <treasury-wallet-name> 
 
 Required:
   <treasury-wallet-name>   wallet name (without .json) in the wallet directory
-  <pool-address>           Gen-5 M12Pool P2SH cash address
+  <pool-address>           Gen-5 M12Pool32 P2SH32 cash address
   <amount-sats>            satoshis to pay into the pool
 
 Options:
@@ -44,7 +44,7 @@ Options:
   --utxos <file>           read treasury UTXOs from a cached JSON file instead of fetching
   --fee-rate <sats/B>      default 1 (BCH standard relay minimum)
   --expect-hash160 <hex>   assert the wallet hash160 (default Gen-5 treasury ${GEN0_LOOP.treasuryHash160})
-  --script-hash <hex>      also assert the pool address hash160 equals this scriptHash
+  --script-hash <hex>      also assert the pool address hash256 equals this scriptHash (64 hex)
   --out <file>             write the built raw tx hex to this file
   --full-node-api <url>    broadcast API base (only used with --broadcast), default ${DEFAULT_API_BASE}
   --broadcast              EXPLICITLY broadcast the funding tx (default OFF = dry run)
@@ -126,8 +126,8 @@ async function main() {
     )
   }
 
-  // Validate the destination is a P2SH20 pool address; optionally cross-check
-  // it against an expected scriptHash.
+  // Validate the destination is a P2SH pool address (P2SH32 for Gen-5);
+  // optionally cross-check it against an expected scriptHash.
   poolLockingBytecodeFromAddress(poolAddress)
   const decodedPool = decodeCashAddress(poolAddress)
   if (typeof decodedPool === 'string') fail(`invalid pool address: ${decodedPool}`)
@@ -166,7 +166,7 @@ async function main() {
   console.log('')
   console.log(`treasury       ${result.fundingAddress} (wallet '${walletName}', hash160 ${target.hash160Hex})`)
   console.log(`pool           ${result.poolAddress} (scriptHash ${poolScriptHash})`)
-  console.log(`amount         ${result.amountSatoshis} sats -> P2SH pool`)
+  console.log(`amount         ${result.amountSatoshis} sats -> P2SH32 pool`)
   console.log(`inputs used    ${result.inputsUsed.length}`)
   for (const utxo of result.inputsUsed) {
     console.log(`  ${utxo.txid}:${utxo.vout}  ${utxo.valueSatoshis} sats`)

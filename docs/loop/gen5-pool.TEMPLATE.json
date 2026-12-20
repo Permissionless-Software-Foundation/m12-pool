@@ -1,5 +1,5 @@
 {
-  "_comment": "Gen-5 M12Pool deploy params TEMPLATE (PUBLIC data only — no keys). Edit windowStart/window for the epoch, then run `tsx scripts-ops/gen5-address.mjs docs/loop/gen5-pool.TEMPLATE.json` to derive scriptHash/poolAddress before building or funding.",
+  "_comment": "Gen-5 M12Pool32 (P2SH32) deploy params TEMPLATE (PUBLIC data only — no keys). Edit windowStart/window for the epoch, then run `tsx scripts-ops/gen5-address.mjs docs/loop/gen5-pool.TEMPLATE.json` to derive contractType/scriptHash (64-hex hash256)/poolAddress (bitcoincash:p... P2SH32) before building or funding.",
   "label": "gen5-direct-to-contract",
   "params": {
     "op1": "023f69127cbfa511ab771bd7ee7930739106a733755da0f096a34c0859b91c4fad",

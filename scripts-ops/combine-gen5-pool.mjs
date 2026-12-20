@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { binToHex, hash160, hexToBin } from '@bitauth/libauth'
-import { GEN0_LOOP, makeLoopConfig, p2pkhAddress } from '../src/loop/config.ts'
+import { GEN0_LOOP, GEN5_CONTRACT_TYPE, makeLoopConfig, p2pkhAddress } from '../src/loop/config.ts'
 import { planFromJson } from '../src/loop/aggregate.ts'
 import { isEntrypoint } from '../src/loop/cli.ts'
 import { combineSettlement } from '../src/loop/tx.ts'
@@ -105,6 +105,7 @@ async function main() {
   const config = makeLoopConfig({
     label: 'gen5-gather',
     params,
+    contractType: GEN5_CONTRACT_TYPE,
     utxo: utxos[0],
     utxos,
     payout: {
@@ -123,6 +124,12 @@ async function main() {
   if (config.poolAddress !== EXPECTED_POOL_ADDRESS) {
     throw new Error(
       `ASSERTION FAILED: derived pool address ${config.poolAddress} != expected ${EXPECTED_POOL_ADDRESS}`,
+    )
+  }
+  if (config.contractType !== 'p2sh32' || config.scriptHash.length !== 64) {
+    throw new Error(
+      `ASSERTION FAILED: expected the P2SH32 pool variant (64-hex scriptHash), got ` +
+        `${config.contractType} / ${config.scriptHash}`,
     )
   }
 
