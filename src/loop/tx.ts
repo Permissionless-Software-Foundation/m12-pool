@@ -6,7 +6,8 @@
  * evaluating the finished transaction with the BCH 2026 VM. No network calls
  * and no private-key logging.
  *
- * The pool spend is a P2SH20 unlock of
+ * The pool spend is a P2SH unlock (P2SH20 for Gen-0..4 M12Pool, P2SH32 for
+ * Gen-5 M12Pool32; the unlocking script shape is identical) of
  *   spend(sig s1, sig s2, sig s3, bool a1, bool a2, bool a3, bool carryOver)
  * with a1 = true, a2 = true, a3 = false, carryOver = false. CashScript pushes
  * arguments right-to-left, so the scriptSig is
@@ -63,7 +64,7 @@ export interface SpendSelection {
   carryOver: boolean;
 }
 
-/** Build the P2SH20 unlocking bytecode (scriptSig) for this spend. */
+/** Build the P2SH unlocking bytecode (scriptSig) for this spend (P2SH20/P2SH32). */
 export function encodeUnlockScript(
   redeemScriptHex: string,
   sigs: readonly [Uint8Array, Uint8Array, Uint8Array],
@@ -188,11 +189,13 @@ export function decodeSettlementTx(txHex: string): TransactionCommon {
   return decoded;
 }
 
-export type ScriptType = 'p2pkh' | 'p2sh20' | 'other';
+export type ScriptType = 'p2pkh' | 'p2sh20' | 'p2sh32' | 'other';
 
 export interface ScriptSummary {
   scriptType: ScriptType;
   hash160Hex?: string;
+  /** 32-byte hash256 for P2SH32 scripts. */
+  hash256Hex?: string;
   address?: string;
 }
 
@@ -222,6 +225,19 @@ export function summarizeLockingBytecode(lockingBytecode: Uint8Array): ScriptSum
     return {
       scriptType: 'p2sh20',
       hash160Hex,
+      address: typeof encoded === 'string' ? undefined : encoded.address,
+    };
+  }
+  if (lockingBytecode.length === 35 && hex.startsWith('aa20') && hex.endsWith('87')) {
+    const hash256Hex = hex.slice(4, 68);
+    const encoded = encodeCashAddress({
+      prefix: 'bitcoincash',
+      type: 'p2sh',
+      payload: hexToBin(hash256Hex),
+    });
+    return {
+      scriptType: 'p2sh32',
+      hash256Hex,
       address: typeof encoded === 'string' ? undefined : encoded.address,
     };
   }

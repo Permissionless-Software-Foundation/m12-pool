@@ -22,16 +22,27 @@ import {
   hexToBin,
 } from '@bitauth/libauth';
 import {
+  ARTIFACT32_PATH,
   ARTIFACT_PATH,
   REAL_PUBKEYS,
   addressInfo,
+  addressInfo32,
   instantiatePool,
+  instantiatePool32,
   offlineProvider,
   validateDeployParams,
   windowOpenHeight,
+  type ContractType,
   type PoolParams,
   type Role,
 } from '../lib/pool.js';
+
+/**
+ * Gen-5 (direct-to-contract) pool instances use the P2SH32 variant so the
+ * announced pool address is a mainnet P2SH32 cashaddr (required by the
+ * pin-service pool-registry adapter). Gen-0..4 legacy configs stay P2SH20.
+ */
+export const GEN5_CONTRACT_TYPE: ContractType = 'p2sh32';
 
 /** Payout legs the loop harness can pay. `op3` (Chris) is standby for Gen-0. */
 export type PayoutLeg = 'sam' | 'devops' | 'treasury';
@@ -58,11 +69,13 @@ export interface LoopConfig {
   label: string;
   /** Constructor params of the deployed contract instance. */
   params: PoolParams;
+  /** Pool locking-script type: 'p2sh20' (Gen-0..4) or 'p2sh32' (Gen-5). */
+  contractType: ContractType;
   /** Optimised redeem script (hex) of this exact instance. */
   redeemScriptHex: string;
-  /** P2SH20 locking bytecode holding the pool funds (hex). */
+  /** P2SH20/P2SH32 locking bytecode holding the pool funds (hex). */
   lockingBytecodeHex: string;
-  /** P2SH20 script hash (hex). */
+  /** Script hash (hex): hash160 for P2SH20, hash256 for P2SH32. */
   scriptHash: string;
   /** Mainnet P2SH address of the pool (display only). */
   poolAddress: string;
@@ -97,6 +110,8 @@ export interface LoopConfigInput {
   utxos?: readonly LoopUtxo[];
   payout: Record<PayoutLeg, LoopPayoutTarget>;
   operators?: readonly LoopOperator[];
+  /** Pool locking-script type. Defaults to 'p2sh20' (legacy Gen-0..4). */
+  contractType?: ContractType;
   artifact?: Artifact;
 }
 
@@ -153,6 +168,14 @@ export function loadArtifact(): Artifact {
   return cachedArtifact;
 }
 
+let cachedArtifact32: Artifact | undefined;
+
+/** Committed Gen-5 P2SH32 artifact (M12Pool32.cash). */
+export function loadArtifact32(): Artifact {
+  cachedArtifact32 ??= JSON.parse(readFileSync(fileURLToPath(ARTIFACT32_PATH), 'utf8')) as Artifact;
+  return cachedArtifact32;
+}
+
 export function hash160ToP2pkhLock(hash160Hex: string): Uint8Array {
   return Uint8Array.from([0x76, 0xa9, 0x14, ...hexToBin(hash160Hex), 0x88, 0xac]);
 }
@@ -186,8 +209,13 @@ function deriveParams(): PoolParams {
  */
 export function makeLoopConfig(input: LoopConfigInput): LoopConfig {
   const { params } = input;
-  const artifact = input.artifact ?? loadArtifact();
-  const info = addressInfo(artifact, params, offlineProvider());
+  const contractType: ContractType = input.contractType ?? 'p2sh20';
+  const artifact =
+    input.artifact ?? (contractType === 'p2sh32' ? loadArtifact32() : loadArtifact());
+  const info =
+    contractType === 'p2sh32'
+      ? addressInfo32(artifact, params, offlineProvider())
+      : addressInfo(artifact, params, offlineProvider());
   const expected: Record<PayoutLeg, string> = {
     sam: binToHex(hash160(params.op1)),
     devops: binToHex(hash160(params.op2)),
@@ -236,7 +264,10 @@ export function makeLoopConfig(input: LoopConfigInput): LoopConfig {
   }
 
   // Cross-check the CashScript instance's own locking bytecode (network-independent).
-  const instanceLock = instantiatePool(artifact, params, offlineProvider()).lockingBytecode;
+  const instanceLock =
+    contractType === 'p2sh32'
+      ? instantiatePool32(artifact, params, offlineProvider()).lockingBytecode
+      : instantiatePool(artifact, params, offlineProvider()).lockingBytecode;
   if (instanceLock !== info.lockingBytecodeHex) {
     throw new Error('CashScript instance locking bytecode disagrees with addressInfo');
   }
@@ -244,6 +275,7 @@ export function makeLoopConfig(input: LoopConfigInput): LoopConfig {
   return {
     label: input.label,
     params,
+    contractType,
     redeemScriptHex: info.redeemScriptHex,
     lockingBytecodeHex: info.lockingBytecodeHex,
     scriptHash: info.scriptHash,

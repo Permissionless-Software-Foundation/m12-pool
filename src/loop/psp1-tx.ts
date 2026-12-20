@@ -435,6 +435,32 @@ export function signAnnouncementPlan(
 }
 
 /**
+ * Evaluate every input of a signed announcement transaction with the offline
+ * BCH 2026 VM. Returns `input <i>: <error>` on the first failing input, or
+ * `undefined` when the VM ACCEPTs the transaction. Pure/offline.
+ */
+export function evaluateAnnouncementVm(
+  txHex: string,
+  plan: AnnouncementPlan,
+): string | undefined {
+  const tx = decodeTxOrThrow(txHex);
+  const sourceOutputs = sourceOutputsFor(plan);
+  if (tx.inputs.length !== sourceOutputs.length) {
+    return `tx has ${tx.inputs.length} input(s), plan has ${sourceOutputs.length}`;
+  }
+  const vm = createVirtualMachineBch2026(false);
+  for (let inputIndex = 0; inputIndex < tx.inputs.length; inputIndex += 1) {
+    const state = vm.evaluate({
+      transaction: tx,
+      sourceOutputs,
+      inputIndex,
+    } as never) as { error?: string };
+    if (state.error) return `input ${inputIndex}: ${state.error}`;
+  }
+  return undefined;
+}
+
+/**
  * Extract and decode the PSP1 announcement from a raw transaction hex. Returns
  * null if vout[0] is not a PSP1 announcement; throws if it is PSP1 but
  * malformed.

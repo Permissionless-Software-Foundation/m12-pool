@@ -51,17 +51,30 @@ export interface PoolFundingResult {
   localVmValidated: boolean;
 }
 
-/** Decode a P2SH20 cash address to its 23-byte locking bytecode. */
+/**
+ * Decode a P2SH pool cash address to its locking bytecode.
+ *
+ * Both forms are accepted and distinguished by the payload length:
+ *  - P2SH20 (20-byte hash160): OP_HASH160 <20B> OP_EQUAL = a914<20B>87
+ *  - P2SH32 (32-byte hash256): OP_HASH256 <32B> OP_EQUAL = aa20<32B>87
+ * The Gen-5 pool is P2SH32; P2SH20 stays for the legacy Gen-0..4 pools.
+ */
 export function poolLockingBytecodeFromAddress(poolAddress: string): Uint8Array {
   const decoded = decodeCashAddress(poolAddress);
   if (typeof decoded === 'string') throw new Error(`invalid pool address: ${decoded}`);
   if (!String(decoded.type).startsWith('p2sh')) {
     throw new Error(`pool address must be P2SH, got type ${String(decoded.type)}`);
   }
-  if (decoded.payload.length !== 20) {
-    throw new Error(`pool P2SH20 address must carry a 20-byte hash, got ${decoded.payload.length}`);
+  if (decoded.payload.length === 20) {
+    return Uint8Array.from([0xa9, 0x14, ...decoded.payload, 0x87]);
   }
-  return Uint8Array.from([0xa9, 0x14, ...decoded.payload, 0x87]);
+  if (decoded.payload.length === 32) {
+    return Uint8Array.from([0xaa, 0x20, ...decoded.payload, 0x87]);
+  }
+  throw new Error(
+    `pool P2SH address must carry a 20-byte (P2SH20) or 32-byte (P2SH32) hash, ` +
+      `got ${decoded.payload.length}`,
+  );
 }
 
 /** Derive the compressed public key + P2PKH target for a private key. */
