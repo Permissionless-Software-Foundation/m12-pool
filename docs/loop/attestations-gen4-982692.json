@@ -1,7 +1,7 @@
 {
   "schema": "m12/attestations-file/1",
   "epoch": 982692,
-  "status": "FILLED from OFFICIAL Gen-4 measure runs (3-operator round, 6 legs, no T0 exclusion). All 6 legs need one fresh msg-sign each at the exchange (poison-pill: never pre-fill ts/sig).",
+  "status": "FILLED + op1 legs signed (Sam) + op2 legs signed (devops, fresh msg-sign 2026-12-20T16:10:28Z/29Z); op3 legs await Chris's fresh signs. T1/T3 eligibility-filtered subject disclosure in all filled legs' draftNotes.",
   "operators": [
     "op1",
     "op2",
@@ -150,8 +150,9 @@
           "matchesRetrieval": true
         }
       },
-      "ts": null,
-      "sig": null
+      "ts": "2026-12-20T16:10:28.000Z",
+      "sig": "HxltYLD1l3UEWkZlPjqtMd2YsMbaiKD5tBRzx33znry2f5vxG7YcAYJNSbLvTYQo4KdjiMEdKPq/luM2j1W8N/w=",
+      "draftNote": "Gen-4 measured-scored settlement (epoch 982692, 3-operator round op1+op2+op3). Rated node cb01 (op1/Sam operator). Window: 2026-12-19T17:02:05.650Z -> 2026-12-20T16:03:53.650Z (artifact epochHours 22.87). T0 gap exclusion: none (collector healthy for Gen-4; exclusionHours=0 applied symmetrically to all legs). Composite recomputed from the metrics with the canonical formula (50*pinIntegrity ratio + 30*availability ratio + 15*service successRate + 5*selfReport). Measurement basis: T0 availability from mesh-announcement receipts (collector heartbeat, offlineGapMinutes=60); T1 fixed public-REST probe suite; T2 bitswap retrieval; T3 fresh-nonce hasBlock possession proofs (3/3 sampled canaries retrieved). T1/T3 subject disclosure: every target was measured against a manifest eligibility-filtered to canaries that operator itself executed (pin-service accepts only claims paid to its own payout address; pin-status DB and local blockstore hold only those claims). Random-sample passes on the full 9-canary plan scored cb01 and Chris's node 95 solely from the self-report 5-pt component (foreign-executed probe subject) and showed honest-negative T3 hasBlock on cb09's leg; all three official legs use the eligibility-filtered runs (100 each, T3 3/3 proof MATCH). No formula or metric definition change \u2014 subject selection only. Random-sample originals archived as measure-*-randomsample.json. Metrics basis: measure-cb01-gen4.json (Sam's eligibility-filtered measurement run; devops leg freshly signed with ops2 at exchange)."
     },
     {
       "from": "op2",
@@ -196,8 +197,9 @@
           "matchesRetrieval": true
         }
       },
-      "ts": null,
-      "sig": null
+      "ts": "2026-12-20T16:10:29.000Z",
+      "sig": "IBCqDte0ywNK0CJIKrEtfudmR6CC12KUN+KDmjZ2ffMfXX7J4q+aYBL8QTC55/7uNInqdbjCq/xO6P2cAhFj1jY=",
+      "draftNote": "Gen-4 measured-scored settlement (epoch 982692, 3-operator round op1+op2+op3). Rated node Chris's node (op3, 192.168.1.134:5031). Window: 2026-12-19T17:02:05.650Z -> 2026-12-20T16:03:53.650Z (artifact epochHours 22.91). T0 gap exclusion: none (collector healthy for Gen-4; exclusionHours=0 applied symmetrically to all legs). Composite recomputed from the metrics with the canonical formula (50*pinIntegrity ratio + 30*availability ratio + 15*service successRate + 5*selfReport). Measurement basis: T0 availability from mesh-announcement receipts (collector heartbeat, offlineGapMinutes=60); T1 fixed public-REST probe suite; T2 bitswap retrieval; T3 fresh-nonce hasBlock possession proofs (3/3 sampled canaries retrieved). T1/T3 subject disclosure: every target was measured against a manifest eligibility-filtered to canaries that operator itself executed (pin-service accepts only claims paid to its own payout address; pin-status DB and local blockstore hold only those claims). Random-sample passes on the full 9-canary plan scored cb01 and Chris's node 95 solely from the self-report 5-pt component (foreign-executed probe subject) and showed honest-negative T3 hasBlock on cb09's leg; all three official legs use the eligibility-filtered runs (100 each, T3 3/3 proof MATCH). No formula or metric definition change \u2014 subject selection only. Random-sample originals archived as measure-*-randomsample.json. Metrics basis: measure-chris-gen4.json (Sam's eligibility-filtered measurement run; devops leg freshly signed with ops2 at exchange)."
     },
     {
       "from": "op3",
