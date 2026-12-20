@@ -66,8 +66,16 @@ export interface LoopConfig {
   scriptHash: string;
   /** Mainnet P2SH address of the pool (display only). */
   poolAddress: string;
-  /** The single pool UTXO the settlement spends. */
+  /**
+   * Primary pool UTXO. Legacy single-input configs spend only this UTXO;
+   * gather (Gen-5) configs also populate {@link utxos} and spend them all.
+   */
   utxo: LoopUtxo;
+  /**
+   * Every pool UTXO the settlement gathers (Gen-5 direct-to-contract).
+   * Absent on legacy configs, where the spend set is `[utxo]`.
+   */
+  utxos?: readonly LoopUtxo[];
   payout: Record<PayoutLeg, LoopPayoutTarget>;
   /** Absolute CLTV height: no spend before this block. */
   windowOpenHeight: bigint;
@@ -80,7 +88,13 @@ export interface LoopConfig {
 export interface LoopConfigInput {
   label: string;
   params: PoolParams;
+  /** Primary pool UTXO. When `utxos` is omitted the spend set is `[utxo]`. */
   utxo: LoopUtxo;
+  /**
+   * Full gather set (Gen-5). Must include `utxo`; the settlement spends EVERY
+   * entry. Omit for legacy single-input configs.
+   */
+  utxos?: readonly LoopUtxo[];
   payout: Record<PayoutLeg, LoopPayoutTarget>;
   operators?: readonly LoopOperator[];
   artifact?: Artifact;
@@ -198,9 +212,27 @@ export function makeLoopConfig(input: LoopConfigInput): LoopConfig {
       throw new Error(`${leg} payout address does not decode to its hash160`);
     }
   }
-  if (input.utxo.valueSatoshis <= 0n) throw new Error('pool UTXO value must be positive');
-  if (!/^[0-9a-f]{64}$/.test(input.utxo.txid)) {
-    throw new Error('pool UTXO txid must be 64 lowercase hex chars');
+  const utxos = [...(input.utxos ?? [input.utxo])];
+  if (utxos.length === 0) throw new Error('pool spend set must contain at least one UTXO');
+  const seenOutpoints = new Set<string>();
+  for (const utxo of utxos) {
+    if (utxo.valueSatoshis <= 0n) throw new Error('pool UTXO value must be positive');
+    if (!/^[0-9a-f]{64}$/.test(utxo.txid)) {
+      throw new Error('pool UTXO txid must be 64 lowercase hex chars');
+    }
+    if (!Number.isSafeInteger(utxo.vout) || utxo.vout < 0) {
+      throw new Error('pool UTXO vout must be a non-negative safe integer');
+    }
+    const outpoint = `${utxo.txid}:${utxo.vout}`;
+    if (seenOutpoints.has(outpoint)) {
+      throw new Error(`duplicate pool UTXO outpoint ${outpoint}`);
+    }
+    seenOutpoints.add(outpoint);
+  }
+  // The primary `utxo` must be one of the gathered UTXOs.
+  const primaryOutpoint = `${input.utxo.txid}:${input.utxo.vout}`;
+  if (!seenOutpoints.has(primaryOutpoint)) {
+    throw new Error(`primary pool UTXO ${primaryOutpoint} is not in the gather set`);
   }
 
   // Cross-check the CashScript instance's own locking bytecode (network-independent).
@@ -216,7 +248,8 @@ export function makeLoopConfig(input: LoopConfigInput): LoopConfig {
     lockingBytecodeHex: info.lockingBytecodeHex,
     scriptHash: info.scriptHash,
     poolAddress: info.mainnet,
-    utxo: { ...input.utxo },
+    utxo: { ...utxos[0]! },
+    ...(input.utxos ? { utxos: utxos.map((utxo) => ({ ...utxo })) } : {}),
     payout: {
       sam: { ...input.payout.sam },
       devops: { ...input.payout.devops },
@@ -331,6 +364,18 @@ export function operatorPayoutTarget(config: LoopConfig, role: LoopOperator): Lo
         ? config.payout.devops.hash160Hex
         : binToHex(hash160(config.params.op3));
   return { role, hash160Hex, cashAddress: p2pkhAddress(hash160Hex) };
+}
+
+/**
+ * The full pool UTXO gather set. Legacy configs without `utxos` spend `[utxo]`.
+ */
+export function poolUtxos(config: LoopConfig): readonly LoopUtxo[] {
+  return config.utxos && config.utxos.length > 0 ? config.utxos : [config.utxo];
+}
+
+/** Sum of every pool UTXO the settlement gathers (sumIn at settlement time). */
+export function poolInputValueSatoshis(config: LoopConfig): bigint {
+  return poolUtxos(config).reduce((sum, utxo) => sum + utxo.valueSatoshis, 0n);
 }
 
 /** Contract whitelist for settle outputs: hash160 of each embedded key + treasury. */

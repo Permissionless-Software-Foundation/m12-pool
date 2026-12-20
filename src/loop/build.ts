@@ -30,7 +30,7 @@ import {
   planToJson,
   type PayoutPlan,
 } from './aggregate.js';
-import { GEN0_LOOP, loadGen0Config, type LoopConfig } from './config.js';
+import { GEN0_LOOP, loadGen0Config, poolInputValueSatoshis, poolUtxos, type LoopConfig } from './config.js';
 import {
   NON_FINAL_SEQUENCE,
   SIGHASH_ALL_UTXOS_FORKID,
@@ -55,9 +55,10 @@ export interface BuildResult {
  * contract's ceiling.
  */
 export function buildSettlement(config: LoopConfig, plan: PayoutPlan): BuildResult {
-  if (plan.poolValueSats !== config.utxo.valueSatoshis) {
+  const sumInSats = poolInputValueSatoshis(config);
+  if (plan.poolValueSats !== sumInSats) {
     throw new Error(
-      `plan pool value ${plan.poolValueSats} != pool UTXO value ${config.utxo.valueSatoshis}`,
+      `plan pool value ${plan.poolValueSats} != pool UTXO value ${sumInSats}`,
     );
   }
   if (plan.feeSats > config.feeCeilingSats) {
@@ -83,10 +84,22 @@ export function buildSettlement(config: LoopConfig, plan: PayoutPlan): BuildResu
     poolLockingBytecode: config.lockingBytecodeHex,
     poolRedeemScript: config.redeemScriptHex,
     input: {
-      txid: config.utxo.txid,
-      vout: config.utxo.vout,
-      valueSats: config.utxo.valueSatoshis.toString(),
+      txid: poolUtxos(config)[0]!.txid,
+      vout: poolUtxos(config)[0]!.vout,
+      valueSats: poolUtxos(config)[0]!.valueSatoshis.toString(),
     },
+    // Gen-5 gather: present only when the settle spends more than one pool
+    // UTXO, so legacy single-input plan JSON stays byte-identical.
+    ...(poolUtxos(config).length > 1
+      ? {
+          inputCount: poolUtxos(config).length,
+          inputs: poolUtxos(config).map((utxo) => ({
+            txid: utxo.txid,
+            vout: utxo.vout,
+            valueSats: utxo.valueSatoshis.toString(),
+          })),
+        }
+      : {}),
     locktime: Number(config.windowOpenHeight),
     sequence: NON_FINAL_SEQUENCE,
     sighashType: `0x${SIGHASH_ALL_UTXOS_FORKID.toString(16)}`,
@@ -176,7 +189,16 @@ export function runBuildCli(argv: string[]): void {
 
   console.error('');
   console.error(`pool           ${config.poolAddress}`);
-  console.error(`spending       ${config.utxo.txid}:${config.utxo.vout} (${config.utxo.valueSatoshis} sats)`);
+  if (poolUtxos(config).length === 1) {
+    console.error(
+      `spending       ${config.utxo.txid}:${config.utxo.vout} (${config.utxo.valueSatoshis} sats)`,
+    );
+  } else {
+    console.error(
+      `spending       ${poolUtxos(config).length} pool UTXOs ` +
+        `(${poolInputValueSatoshis(config)} sats total)`,
+    );
+  }
   console.error(`locktime       ${config.windowOpenHeight} (absolute height = windowStart + window)`);
   console.error(`sequence       0x${NON_FINAL_SEQUENCE.toString(16)} (non-final)`);
   console.error(`sighash        0x61 (ALL|UTXOS|FORKID)`);

@@ -19,10 +19,10 @@
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
-import { fail, isEntrypoint, parseCli } from './cli.js';
+import { fail, isEntrypoint, parseCli, splitList } from './cli.js';
 import { loadGen0Config, type LoopConfig } from './config.js';
 import { planFromJson, type PayoutPlan } from './aggregate.js';
-import { combineSettlement, type CombineResult } from './tx.js';
+import { combineSettlement, type CombineResult, type SettlementSignatureInput } from './tx.js';
 
 export const DEFAULT_API_BASE = 'https://bch.fullstack.cash/v6/full-node';
 export const DEFAULT_PLAN_PATH = 'out/loop/plan.json';
@@ -85,8 +85,8 @@ export interface CombineRun extends CombineResult {
 export async function runCombine(
   config: LoopConfig,
   unsignedTxHex: string,
-  sig1Hex: string,
-  sig2Hex: string,
+  sig1Hex: SettlementSignatureInput,
+  sig2Hex: SettlementSignatureInput,
   plan?: PayoutPlan,
   options: CombineOptions = {},
 ): Promise<CombineRun> {
@@ -109,8 +109,9 @@ M12 loop — combine signatures into the final settlement
 
 Required:
   --tx <hex>            unsigned settlement (or use --tx-file)
-  --sig1 <hex>          65-byte signature from op1 (Sam)
-  --sig2 <hex>          65-byte signature from op2 (devops)
+  --sig1 <hex>          65-byte signature from op1 (Sam); comma-separated list
+                        with one signature per input for a multi-input gather
+  --sig2 <hex>          65-byte signature from op2 (devops); same multi-input rule
 
 Optional:
   --tx-file <file>      read the unsigned tx from a file instead of --tx
@@ -169,9 +170,16 @@ export async function runCombineCliAsync(argv: string[]): Promise<void> {
     console.error('--broadcast given: this WILL submit the transaction to the network.');
   }
 
+  const sig1List = splitList(cli.sig1);
+  const sig2List = splitList(cli.sig2);
+  // A single signature stays a plain string (legacy single-input path); a
+  // comma-separated list becomes one signature per tx input (Gen-5 gather).
+  const sig1: SettlementSignatureInput = sig1List.length === 1 ? sig1List[0]! : sig1List;
+  const sig2: SettlementSignatureInput = sig2List.length === 1 ? sig2List[0]! : sig2List;
+
   let result: CombineRun;
   try {
-    result = await runCombine(config, unsignedTxHex, cli.sig1, cli.sig2, plan, {
+    result = await runCombine(config, unsignedTxHex, sig1, sig2, plan, {
       broadcast,
       apiBase: typeof cli.api === 'string' ? cli.api : undefined,
     });

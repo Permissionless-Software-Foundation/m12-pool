@@ -29,7 +29,7 @@ import { SignatureTemplate } from 'cashscript';
 import { binToHex } from '@bitauth/libauth';
 import { fail, isEntrypoint, parseCli } from './cli.js';
 import { loadGen0Config, type LoopConfig } from './config.js';
-import { signSettlementForRole, validateSettlementTx } from './tx.js';
+import { signSettlementForRole, signSettlementForRoleAllInputs, validateSettlementTx, decodeSettlementTx } from './tx.js';
 
 export type SigningRole = 'op1' | 'op2' | 'op3';
 
@@ -86,12 +86,13 @@ export function loadWallet(walletDir: string, name: string): LoadedWallet {
   };
 }
 
-/** Sign a built settlement and return only the 65-byte signature hex. */
+/** Sign one built settlement input (default 0) and return only the 65-byte signature hex. */
 export function signSettlementWithWallet(
   config: LoopConfig,
   txHex: string,
   wallet: LoadedWallet,
   role: SigningRole,
+  inputIndex = 0,
 ): string {
   const embedded = binToHex(config.params[role]);
   if (binToHex(wallet.publicKey) !== embedded) {
@@ -99,7 +100,28 @@ export function signSettlementWithWallet(
       `wallet '${wallet.name}' is not the contract's ${role} key; refusing to sign`,
     );
   }
-  return binToHex(signSettlementForRole(config, txHex, wallet.privateKey, role));
+  return binToHex(signSettlementForRole(config, txHex, wallet.privateKey, role, inputIndex));
+}
+
+/**
+ * Sign EVERY input of a multi-input (Gen-5 gather) settlement for `role`.
+ * Returns one 65-byte signature hex per input, in tx input order.
+ */
+export function signSettlementWithWalletAllInputs(
+  config: LoopConfig,
+  txHex: string,
+  wallet: LoadedWallet,
+  role: SigningRole,
+): string[] {
+  const embedded = binToHex(config.params[role]);
+  if (binToHex(wallet.publicKey) !== embedded) {
+    throw new Error(
+      `wallet '${wallet.name}' is not the contract's ${role} key; refusing to sign`,
+    );
+  }
+  return signSettlementForRoleAllInputs(config, txHex, wallet.privateKey, role).map((sig) =>
+    binToHex(sig),
+  );
 }
 
 const USAGE = `
@@ -113,11 +135,15 @@ Required:
   --key <role>        op1 (Sam) | op2 (devops) | op3 (Chris, standby)
 
 Optional:
+  --input <index>     sign only this input (default: all inputs; a single-input
+                      settlement prints one signature line, a multi-input gather
+                      prints one comma-separated line with a signature per input)
   --wallet-dir <dir>  default <repo-parent>/.wallets
   --help
 
-Prints ONLY the 65-byte signature hex to stdout. The wallet is read, never
-written; no key material is ever printed. Nothing is broadcast.
+Prints ONLY the 65-byte signature hex (or comma-separated list for a gather) to
+stdout. The wallet is read, never written; no key material is ever printed.
+Nothing is broadcast.
 `.trim();
 
 export function runSignCli(argv: string[]): void {
@@ -143,24 +169,38 @@ export function runSignCli(argv: string[]): void {
 
   let config: LoopConfig;
   let wallet: LoadedWallet;
-  let signatureHex: string;
+  let signatureLines: string[];
+  let inputCount = 0;
   try {
     config = loadGen0Config();
     validateSettlementTx(cli.tx, config);
+    inputCount = decodeSettlementTx(cli.tx).inputs.length;
     wallet = loadWallet(walletDir, cli.wallet);
-    signatureHex = signSettlementWithWallet(config, cli.tx, wallet, role);
+    if (typeof cli.input === 'string') {
+      const inputIndex = Number(cli.input);
+      if (!Number.isInteger(inputIndex) || inputIndex < 0 || inputIndex >= inputCount) {
+        throw new Error(`--input must be an integer in 0..${inputCount - 1} (got '${cli.input}')`);
+      }
+      signatureLines = [signSettlementWithWallet(config, cli.tx, wallet, role, inputIndex)];
+    } else if (inputCount === 1) {
+      // Legacy single-input path: byte-identical one-signature output.
+      signatureLines = [signSettlementWithWallet(config, cli.tx, wallet, role)];
+    } else {
+      signatureLines = signSettlementWithWalletAllInputs(config, cli.tx, wallet, role);
+    }
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error), USAGE);
   }
 
   const roleNames: Record<SigningRole, string> = { op1: 'Sam', op2: 'devops', op3: 'Chris' };
+  const printed = signatureLines!.join(',');
   console.error(
-    `signed ${role} (${roleNames[role]}) input 0 with ${wallet!.path} ` +
-      `-> ${signatureHex!.length / 2} bytes, sighash 0x61`,
+    `signed ${role} (${roleNames[role]}) ${inputCount} input(s) with ${wallet!.path} ` +
+      `-> ${signatureLines!.length} x ${printed.split(',')[0]!.length / 2} bytes, sighash 0x61`,
   );
   console.error('share the signature with the aggregator; NOTHING WAS BROADCAST.');
-  // The one and only stdout line: the signature. No key material.
-  process.stdout.write(`${signatureHex!}\n`);
+  // The one and only stdout line: the signature(s). No key material.
+  process.stdout.write(`${printed}\n`);
 }
 
 if (isEntrypoint(import.meta.url)) {

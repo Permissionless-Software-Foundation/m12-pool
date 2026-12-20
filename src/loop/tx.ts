@@ -32,6 +32,7 @@ import {
 import {
   hash160ToP2pkhLock,
   operatorPayoutTarget,
+  poolUtxos,
   whitelistedP2pkhHash160s,
   type LoopConfig,
   type LoopUtxo,
@@ -131,18 +132,27 @@ export interface ComposeOverrides {
   outputs?: Output[];
 }
 
+function isPoolUtxo(utxo: LoopUtxo, config: LoopConfig): boolean {
+  return poolUtxos(config).some(
+    (expected) => expected.txid === utxo.txid && expected.vout === utxo.vout,
+  );
+}
+
 /**
- * Compose the settlement transaction: one pool input, pinned non-final
- * sequence and locktime, plan outputs. Returns raw hex.
+ * Compose the settlement transaction: every configured pool input (one for
+ * legacy configs, N for a Gen-5 gather), pinned non-final sequence and
+ * locktime, plan outputs. Returns raw hex.
  */
 export function composeSettlementTx(
   config: LoopConfig,
   plan: PayoutPlan,
   overrides: ComposeOverrides = {},
 ): string {
-  const inputs = overrides.inputs ?? [
-    { utxo: config.utxo, unlockingBytecode: placeholderUnlockScript(config) },
-  ];
+  const inputs = overrides.inputs ??
+    poolUtxos(config).map((utxo) => ({
+      utxo,
+      unlockingBytecode: placeholderUnlockScript(config),
+    }));
   const outputs = overrides.outputs ?? planOutputs(config, plan);
   if (outputs.length === 0) throw new Error('a settlement needs at least one output');
 
@@ -150,8 +160,7 @@ export function composeSettlementTx(
     version: 2,
     locktime: Number(config.windowOpenHeight),
     inputs: inputs.map((input) => {
-      const isPool =
-        input.utxo.txid === config.utxo.txid && input.utxo.vout === config.utxo.vout;
+      const isPool = isPoolUtxo(input.utxo, config);
       return {
         outpointTransactionHash: hexToBin(input.utxo.txid),
         outpointIndex: input.utxo.vout,
@@ -259,11 +268,13 @@ export interface SettlementValidation {
 /**
  * Validate the settlement layout against the deployed contract's rules without
  * touching the network:
- *  - exactly one input, and it is the configured pool UTXO
- *  - pinned locktime == window open height, non-final sequence
- *  - no token-bearing input/output
+ *  - exactly one input per configured pool UTXO (a legacy 1-UTXO config is the
+ *    single-input case; a Gen-5 gather spends EVERY pool UTXO), no foreign or
+ *    duplicate inputs
+ *  - pinned locktime == window open height, non-final sequence on every input
+ *  - no token-bearing input/output, every input unlocked by this pool script
  *  - every output is a whitelisted member/treasury P2PKH
- *  - 0 <= sumIn - sumOut <= feeCeiling
+ *  - 0 <= sumIn - sumOut <= feeCeiling, where sumIn is over ALL inputs
  *  - when `plan` is given: exact payout legs and fee
  * Throws on any violation.
  */
@@ -273,15 +284,12 @@ export function validateSettlementTx(
   plan?: PayoutPlan,
 ): SettlementValidation {
   const tx = decodeSettlementTx(txHex);
-  if (tx.inputs.length !== 1) {
-    throw new Error(`settlement must have exactly 1 input (the pool), got ${tx.inputs.length}`);
-  }
-  const input = tx.inputs[0]!;
-  const outpointTxid = binToHex(input.outpointTransactionHash);
-  if (outpointTxid !== config.utxo.txid || input.outpointIndex !== config.utxo.vout) {
+  const expectedUtxos = poolUtxos(config);
+  const expectedCount = expectedUtxos.length;
+  if (tx.inputs.length !== expectedCount) {
+    const noun = expectedCount === 1 ? 'input (the pool)' : 'inputs (all pool UTXOs)';
     throw new Error(
-      `settlement input is ${outpointTxid}:${input.outpointIndex}, ` +
-        `expected pool UTXO ${config.utxo.txid}:${config.utxo.vout}`,
+      `settlement must have exactly ${expectedCount} ${noun}, got ${tx.inputs.length}`,
     );
   }
   if (tx.locktime !== Number(config.windowOpenHeight)) {
@@ -290,16 +298,38 @@ export function validateSettlementTx(
         '(windowStart + window)',
     );
   }
-  if (input.sequenceNumber !== NON_FINAL_SEQUENCE) {
-    throw new Error(
-      `settlement input sequence is ${input.sequenceNumber}, expected ${NON_FINAL_SEQUENCE} ` +
-        '(non-final so BIP65 locktime is enforced)',
-    );
-  }
-
   const redeem = hexToBin(config.redeemScriptHex);
-  if (!endsWith(input.unlockingBytecode, redeem)) {
-    throw new Error('settlement input scriptSig does not end with this pool redeem script');
+  const usedOutpoints = new Set<string>();
+  let sumInSats = 0n;
+  for (let i = 0; i < tx.inputs.length; i += 1) {
+    const input = tx.inputs[i]!;
+    const outpointTxid = binToHex(input.outpointTransactionHash);
+    const outpoint = `${outpointTxid}:${input.outpointIndex}`;
+    const matched = expectedUtxos.find(
+      (utxo) => utxo.txid === outpointTxid && utxo.vout === input.outpointIndex,
+    );
+    if (!matched) {
+      throw new Error(
+        `settlement input ${i} is ${outpoint}, not a configured pool UTXO ` +
+          `(expected ${expectedUtxos.map((utxo) => `${utxo.txid}:${utxo.vout}`).join(', ')})`,
+      );
+    }
+    if (usedOutpoints.has(outpoint)) {
+      throw new Error(`settlement spends pool UTXO ${outpoint} more than once`);
+    }
+    usedOutpoints.add(outpoint);
+    if (input.sequenceNumber !== NON_FINAL_SEQUENCE) {
+      throw new Error(
+        `settlement input ${i} sequence is ${input.sequenceNumber}, expected ${NON_FINAL_SEQUENCE} ` +
+          '(non-final so BIP65 locktime is enforced)',
+      );
+    }
+    if (!endsWith(input.unlockingBytecode, redeem)) {
+      throw new Error(
+        `settlement input ${i} scriptSig does not end with this pool redeem script`,
+      );
+    }
+    sumInSats += matched.valueSatoshis;
   }
 
   if (tx.outputs.length === 0) throw new Error('settlement must have at least one output');
@@ -327,7 +357,6 @@ export function validateSettlementTx(
     sumOutSats += output.valueSats;
   }
 
-  const sumInSats = config.utxo.valueSatoshis;
   const feeSats = sumInSats - sumOutSats;
   if (feeSats < 0n) {
     throw new Error(`outputs (${sumOutSats}) exceed the pool input (${sumInSats})`);
@@ -372,19 +401,40 @@ export function validateSettlementTx(
   return { tx, sumInSats, sumOutSats, feeSats, outputs };
 }
 
-function sourceOutputs(config: LoopConfig) {
-  return [
-    {
+function sourceOutputsForTx(config: LoopConfig, tx: TransactionCommon) {
+  const pool = poolUtxos(config);
+  return tx.inputs.map((input, index) => {
+    const outpointTxid = binToHex(input.outpointTransactionHash);
+    const matched = pool.find(
+      (utxo) => utxo.txid === outpointTxid && utxo.vout === input.outpointIndex,
+    );
+    if (!matched) {
+      throw new Error(
+        `settlement input ${index} (${outpointTxid}:${input.outpointIndex}) is not a configured pool UTXO`,
+      );
+    }
+    return {
       lockingBytecode: hexToBin(config.lockingBytecodeHex),
-      valueSatoshis: config.utxo.valueSatoshis,
-    },
-  ];
+      valueSatoshis: matched.valueSatoshis,
+    };
+  });
 }
 
-/** SIGHASH_ALL|UTXOS|FORKID hash the signer must commit to. */
-export function settlementSighash(tx: TransactionCommon, config: LoopConfig): Uint8Array {
+/**
+ * SIGHASH_ALL|UTXOS|FORKID hash the signer must commit to for `inputIndex`.
+ * With N pool inputs the 0x61 preimage commits to ALL source outputs (UTXOS)
+ * and the signed input's index, so every input has its own sighash.
+ */
+export function settlementSighash(
+  tx: TransactionCommon,
+  config: LoopConfig,
+  inputIndex = 0,
+): Uint8Array {
+  if (!Number.isInteger(inputIndex) || inputIndex < 0 || inputIndex >= tx.inputs.length) {
+    throw new Error(`input index ${inputIndex} is out of range (tx has ${tx.inputs.length} inputs)`);
+  }
   const preimage = generateSigningSerializationBch(
-    { inputIndex: 0, sourceOutputs: sourceOutputs(config), transaction: tx },
+    { inputIndex, sourceOutputs: sourceOutputsForTx(config, tx), transaction: tx },
     {
       coveredBytecode: hexToBin(config.redeemScriptHex),
       signingSerializationType: Uint8Array.from([SIGHASH_ALL_UTXOS_FORKID]),
@@ -393,19 +443,11 @@ export function settlementSighash(tx: TransactionCommon, config: LoopConfig): Ui
   return hash256(preimage);
 }
 
-/**
- * Sign the settlement input with a throwaway or real private key.
- * Refuses to sign unless the key is the embedded key for `role`, so a wallet
- * mix-up cannot produce a signature the contract will reject after broadcast.
- * The private key is never included in an error message or return value.
- */
-export function signSettlementForRole(
+function assertEmbeddedKey(
   config: LoopConfig,
-  txHex: string,
   privateKey: Uint8Array,
   role: 'op1' | 'op2' | 'op3',
-): Uint8Array {
-  const { tx } = validateSettlementTx(txHex, config);
+): void {
   const publicKey = secp256k1.derivePublicKeyCompressed(privateKey);
   if (typeof publicKey === 'string') throw new Error('private key is invalid');
   const expected = config.params[role];
@@ -415,12 +457,50 @@ export function signSettlementForRole(
         '(check --key / the wallet name)',
     );
   }
-  const signature = secp256k1.signMessageHashSchnorr(privateKey, settlementSighash(tx, config));
+}
+
+/**
+ * Sign one settlement input with a throwaway or real private key.
+ * Refuses to sign unless the key is the embedded key for `role`, so a wallet
+ * mix-up cannot produce a signature the contract will reject after broadcast.
+ * The private key is never included in an error message or return value.
+ * `inputIndex` defaults to 0 (the only input on legacy single-input settles).
+ */
+export function signSettlementForRole(
+  config: LoopConfig,
+  txHex: string,
+  privateKey: Uint8Array,
+  role: 'op1' | 'op2' | 'op3',
+  inputIndex = 0,
+): Uint8Array {
+  const { tx } = validateSettlementTx(txHex, config);
+  assertEmbeddedKey(config, privateKey, role);
+  const signature = secp256k1.signMessageHashSchnorr(
+    privateKey,
+    settlementSighash(tx, config, inputIndex),
+  );
   if (typeof signature === 'string') throw new Error(`signing failed: ${signature}`);
   if (signature.length !== SCHNORR_SIGNATURE_LENGTH) {
     throw new Error(`unexpected Schnorr signature length ${signature.length}`);
   }
   return Uint8Array.from([...signature, SIGHASH_ALL_UTXOS_FORKID]);
+}
+
+/**
+ * Sign EVERY input of a settlement with the role key (Gen-5 gather). Returns
+ * one 65-byte signature-with-sighash per input, in tx input order.
+ */
+export function signSettlementForRoleAllInputs(
+  config: LoopConfig,
+  txHex: string,
+  privateKey: Uint8Array,
+  role: 'op1' | 'op2' | 'op3',
+): Uint8Array[] {
+  const { tx } = validateSettlementTx(txHex, config);
+  assertEmbeddedKey(config, privateKey, role);
+  return tx.inputs.map((_, inputIndex) =>
+    signSettlementForRole(config, txHex, privateKey, role, inputIndex),
+  );
 }
 
 /** Verify a 65-byte signature-with-sighash against a role's embedded pubkey. */
@@ -429,6 +509,7 @@ export function verifySignatureForRole(
   tx: TransactionCommon,
   signatureWithSighash: Uint8Array,
   role: 'op1' | 'op2' | 'op3',
+  inputIndex = 0,
 ): boolean {
   if (signatureWithSighash.length !== SIGNATURE_WITH_SIGHASH_LENGTH) return false;
   if (signatureWithSighash[signatureWithSighash.length - 1] !== SIGHASH_ALL_UTXOS_FORKID) {
@@ -438,19 +519,27 @@ export function verifySignatureForRole(
   return secp256k1.verifySignatureSchnorr(
     signature,
     config.params[role],
-    settlementSighash(tx, config),
+    settlementSighash(tx, config, inputIndex),
   );
 }
 
-/** Evaluate the finished transaction with the BCH 2026 VM (offline). */
+/**
+ * Evaluate the finished transaction with the BCH 2026 VM (offline).
+ * Every input is evaluated: a Gen-5 gather spend has one unlock per pool UTXO.
+ */
 export function evaluateSettlementVm(tx: TransactionCommon, config: LoopConfig): string | undefined {
   const vm = createVirtualMachineBch2026(false);
-  const state = vm.evaluate({
-    transaction: tx,
-    sourceOutputs: sourceOutputs(config),
-    inputIndex: 0,
-  } as never);
-  return (state as { error?: string }).error;
+  const sourceOutputs = sourceOutputsForTx(config, tx);
+  for (let inputIndex = 0; inputIndex < tx.inputs.length; inputIndex += 1) {
+    const state = vm.evaluate({
+      transaction: tx,
+      sourceOutputs,
+      inputIndex,
+    } as never);
+    const error = (state as { error?: string }).error;
+    if (error) return `input ${inputIndex}: ${error}`;
+  }
+  return undefined;
 }
 
 export interface CombineResult {
@@ -460,9 +549,32 @@ export interface CombineResult {
   validation: SettlementValidation;
 }
 
+/** A settlement signature argument: one hex string per input, or a single string. */
+export type SettlementSignatureInput = string | readonly string[];
+
+/** Normalise sig1/sig2 to one hex string per tx input. */
+function normalizeSignatures(
+  value: SettlementSignatureInput,
+  inputCount: number,
+  label: string,
+): string[] {
+  if (typeof value === 'string') {
+    if (inputCount === 1) return [value];
+    throw new Error(
+      `${label} for a ${inputCount}-input gather must provide one signature per input ` +
+        '(comma-separated or an array), got a single signature',
+    );
+  }
+  if (value.length !== inputCount) {
+    throw new Error(`${label} has ${value.length} signature(s), expected ${inputCount} (one per input)`);
+  }
+  return [...value];
+}
+
 /**
- * Fill the two 65-byte signatures into the spend (sig1 = op1, sig2 = op2),
- * produce the final transaction and verify it locally with the VM.
+ * Fill the 65-byte signatures into the spend (sig1 = op1, sig2 = op2; one per
+ * input for a multi-input gather, in tx input order), produce the final
+ * transaction and verify it locally with the VM.
  *
  * The signature bytes cannot be swapped: each is checked against its role's
  * embedded pubkey before the transaction is assembled.
@@ -470,26 +582,43 @@ export interface CombineResult {
 export function combineSettlement(
   config: LoopConfig,
   unsignedTxHex: string,
-  sig1Hex: string,
-  sig2Hex: string,
+  sig1Hex: SettlementSignatureInput,
+  sig2Hex: SettlementSignatureInput,
   plan?: PayoutPlan,
 ): CombineResult {
   const { tx } = validateSettlementTx(unsignedTxHex, config, plan);
-  const sig1 = parseSignature(sig1Hex, 'sig1');
-  const sig2 = parseSignature(sig2Hex, 'sig2');
-  if (!verifySignatureForRole(config, tx, sig1, 'op1')) {
-    throw new Error('sig1 is not a valid op1 (Sam) signature for this transaction');
-  }
-  if (!verifySignatureForRole(config, tx, sig2, 'op2')) {
-    throw new Error('sig2 is not a valid op2 (devops) signature for this transaction');
+  const inputCount = tx.inputs.length;
+  const sig1Hexes = normalizeSignatures(sig1Hex, inputCount, 'sig1');
+  const sig2Hexes = normalizeSignatures(sig2Hex, inputCount, 'sig2');
+  const sigs1 = sig1Hexes.map((hex) => parseSignature(hex, 'sig1'));
+  const sigs2 = sig2Hexes.map((hex) => parseSignature(hex, 'sig2'));
+  for (let inputIndex = 0; inputIndex < inputCount; inputIndex += 1) {
+    if (!verifySignatureForRole(config, tx, sigs1[inputIndex]!, 'op1', inputIndex)) {
+      throw new Error(
+        inputCount === 1
+          ? 'sig1 is not a valid op1 (Sam) signature for this transaction'
+          : `sig1[${inputIndex}] is not a valid op1 (Sam) signature for input ${inputIndex}`,
+      );
+    }
+    if (!verifySignatureForRole(config, tx, sigs2[inputIndex]!, 'op2', inputIndex)) {
+      throw new Error(
+        inputCount === 1
+          ? 'sig2 is not a valid op2 (devops) signature for this transaction'
+          : `sig2[${inputIndex}] is not a valid op2 (devops) signature for input ${inputIndex}`,
+      );
+    }
   }
 
-  const unlockingBytecode = encodeUnlockScript(config.redeemScriptHex, [sig1, sig2, EMPTY]);
   const finalTx: TransactionCommon = {
     ...tx,
-    inputs: tx.inputs.map((input, index) =>
-      index === 0 ? { ...input, unlockingBytecode } : input,
-    ),
+    inputs: tx.inputs.map((input, index) => ({
+      ...input,
+      unlockingBytecode: encodeUnlockScript(config.redeemScriptHex, [
+        sigs1[index]!,
+        sigs2[index]!,
+        EMPTY,
+      ]),
+    })),
   };
   const txHex = binToHex(encodeTransaction(finalTx));
   const validation = validateSettlementTx(txHex, config, plan);
@@ -528,7 +657,8 @@ function parseSignature(hex: string, label: string): Uint8Array {
 
 /**
  * Exact final size: both real signatures are 65-byte Schnorr pushes (+1 byte
- * push opcode each), replacing the 1-byte empty placeholder pushes.
+ * push opcode each), replacing the 1-byte empty placeholder pushes on EVERY
+ * pool input.
  */
 export function estimateFinalTxSize(config: LoopConfig, txHex: string): number {
   const tx = decodeSettlementTx(txHex);
@@ -539,18 +669,21 @@ export function estimateFinalTxSize(config: LoopConfig, txHex: string): number {
   };
   const withSigs: TransactionCommon = {
     ...tx,
-    inputs: tx.inputs.map((input, index) =>
-      index === 0
-        ? {
-            ...input,
-            unlockingBytecode: encodeUnlockScript(config.redeemScriptHex, [
-              dummy(),
-              dummy(),
-              EMPTY,
-            ]),
-          }
-        : input,
-    ),
+    inputs: tx.inputs.map((input) => {
+      const outpointTxid = binToHex(input.outpointTransactionHash);
+      const isPool = poolUtxos(config).some(
+        (utxo) => utxo.txid === outpointTxid && utxo.vout === input.outpointIndex,
+      );
+      if (!isPool) return input;
+      return {
+        ...input,
+        unlockingBytecode: encodeUnlockScript(config.redeemScriptHex, [
+          dummy(),
+          dummy(),
+          EMPTY,
+        ]),
+      };
+    }),
   };
   return encodeTransaction(withSigs).length;
 }
