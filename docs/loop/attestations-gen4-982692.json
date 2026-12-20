@@ -1,0 +1,295 @@
+{
+  "schema": "m12/attestations-file/1",
+  "epoch": 982692,
+  "status": "FILLED from OFFICIAL Gen-4 measure runs (3-operator round, 6 legs, no T0 exclusion). All 6 legs need one fresh msg-sign each at the exchange (poison-pill: never pre-fill ts/sig).",
+  "operators": [
+    "op1",
+    "op2",
+    "op3"
+  ],
+  "idMap": {
+    "op1": "023f69127cbfa511ab771bd7ee7930739106a733755da0f096a34c0859b91c4fad",
+    "op2": "02b11781201b6fe79ff547258b5cbf8cb313d9e21ea1731e4da7209ec8c3e708ab",
+    "op3": "029239557ed505f04c8558cff804f8dca9ffe29d3bf0cc0104af6e2769bf6560c9"
+  },
+  "attestations": [
+    {
+      "from": "op1",
+      "to": "op2",
+      "score": 100,
+      "metrics": {
+        "availability": {
+          "uptimeHours": 22.64,
+          "epochHours": 22.64
+        },
+        "service": {
+          "successRate": 1,
+          "probeCount": 2,
+          "probePassCount": 2
+        },
+        "pinIntegrity": {
+          "sampledCount": 3,
+          "retrievedCount": 3,
+          "results": [
+            {
+              "cid": "bafkreibjhmp6pyoixsfz3x6vzea7r2bwywyjrwgexql3yk5p5vtyn3t4ue",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            },
+            {
+              "cid": "bafkreibcmhtqwqimgafmj75z7zyiqpnw53tmcx5wzykowcbpgjhkp5epa4",
+              "retrieved": true,
+              "hasBlock": false,
+              "hasBlockProofValid": null
+            },
+            {
+              "cid": "bafkreicaod6v2z7i6vudmwswefgz2cioaxfj3jdtqpzoucorvzbcoqqkga",
+              "retrieved": true,
+              "hasBlock": false,
+              "hasBlockProofValid": null
+            }
+          ]
+        },
+        "selfReport": {
+          "claimedPinned": true,
+          "matchesRetrieval": true
+        }
+      },
+      "ts": "2026-12-20T15:59:57.000Z",
+      "sig": "IGZnWsz7Li/JyV2bo9COixU0RT0BrV5PeIxT/BejNA8qM51emCCn83VoewPIvW/EWAx5dfevnG6X0+ozJct5AhU=",
+      "draftNote": "Gen-4 measured-scored settlement (epoch 982692, 3-operator round op1+op2+op3; 6 legs, one per ordered pair). Rated node cb09 (devops). Window: 2026-12-19T17:02:59.870Z -> 2026-12-20T15:41:23.870Z (artifact epochHours 22.64). T0 gap exclusion: none (collector healthy for Gen-4; exclusionHours=0 applied symmetrically to all legs). Composite recomputed from the metrics with the canonical formula (50*pinIntegrity ratio + 30*availability ratio + 15*service successRate + 5*selfReport); identical for both legs rating this node. Measurement basis: T0 availability from mesh-announcement receipts (collector heartbeat, offlineGapMinutes=60); T1 fixed public-REST probe suite; T2 bitswap retrieval; T3 fresh-nonce hasBlock possession proofs (3/3 sampled canaries retrieved). Artifact: measure-cb09-gen4.json. Canonical message: scripts/m12-t3/gen4-sam-leg-canonical-message.txt (sign with psf-bch-wallet msg-sign; sig left empty here). T1 pin-status subject disclosure: the probe suite's pin-status probe targets the first sampled canary; each target was measured against a manifest eligibility-filtered to canaries that target operator itself executed (pin-status DB holds only claims the node executed itself; all nodes serve all canary bytes via mesh redundancy). Random-sample passes scored cb01 and Chris's node 95 solely from the self-report 5-pt component on a foreign-executed subject (records: measure-cb01-gen4-randomsample.json, measure-chris-gen4-randomsample.json; all other dimensions 100); the official legs use the eligibility-filtered runs (all 100). No formula or metric change \u2014 subject selection only."
+    },
+    {
+      "from": "op1",
+      "to": "op3",
+      "score": 100,
+      "metrics": {
+        "availability": {
+          "uptimeHours": 22.91,
+          "epochHours": 22.91
+        },
+        "service": {
+          "successRate": 1,
+          "probeCount": 2,
+          "probePassCount": 2
+        },
+        "pinIntegrity": {
+          "sampledCount": 3,
+          "retrievedCount": 3,
+          "results": [
+            {
+              "cid": "bafkreicaod6v2z7i6vudmwswefgz2cioaxfj3jdtqpzoucorvzbcoqqkga",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            },
+            {
+              "cid": "bafkreibcmhtqwqimgafmj75z7zyiqpnw53tmcx5wzykowcbpgjhkp5epa4",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            },
+            {
+              "cid": "bafkreig66hvmp4wnt7bjdvycq2uilzasf4g64iabf5q3cos3ot6o36yeky",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            }
+          ]
+        },
+        "selfReport": {
+          "claimedPinned": true,
+          "matchesRetrieval": true
+        }
+      },
+      "ts": "2026-12-20T15:59:57.000Z",
+      "sig": "H9Q6Frm2PGjE0qmrpveeuwwDXjBj9tr6iQrGZyu8yq09GjikNFzag2a8wynMbnfi4BoGVPwmn2WTm/+MlMwMc6M=",
+      "draftNote": "Gen-4 measured-scored settlement (epoch 982692, 3-operator round op1+op2+op3; 6 legs, one per ordered pair). Rated node Chris's node (12D3KooWPGtqqbgpUzCfnsvPjuEqsb8ni1jrUpTnK1umHvzGF1Ji). Window: 2026-12-19T17:02:45.014Z -> 2026-12-20T15:57:21.014Z (artifact epochHours 22.91). T0 gap exclusion: none (collector healthy for Gen-4; exclusionHours=0 applied symmetrically to all legs). Composite recomputed from the metrics with the canonical formula (50*pinIntegrity ratio + 30*availability ratio + 15*service successRate + 5*selfReport); identical for both legs rating this node. Measurement basis: T0 availability from mesh-announcement receipts (collector heartbeat, offlineGapMinutes=60); T1 fixed public-REST probe suite; T2 bitswap retrieval; T3 fresh-nonce hasBlock possession proofs (3/3 sampled canaries retrieved). Artifact: measure-chris-gen4.json. Canonical message: scripts/m12-t3/gen4-sam-leg-op1-to-op3-canonical-message.txt (sign with psf-bch-wallet msg-sign; sig left empty here). T1 pin-status subject disclosure: the probe suite's pin-status probe targets the first sampled canary; each target was measured against a manifest eligibility-filtered to canaries that target operator itself executed (pin-status DB holds only claims the node executed itself; all nodes serve all canary bytes via mesh redundancy). Random-sample passes scored cb01 and Chris's node 95 solely from the self-report 5-pt component on a foreign-executed subject (records: measure-cb01-gen4-randomsample.json, measure-chris-gen4-randomsample.json; all other dimensions 100); the official legs use the eligibility-filtered runs (all 100). No formula or metric change \u2014 subject selection only."
+    },
+    {
+      "from": "op2",
+      "to": "op1",
+      "score": 100,
+      "metrics": {
+        "availability": {
+          "uptimeHours": 22.87,
+          "epochHours": 22.87
+        },
+        "service": {
+          "successRate": 1,
+          "probeCount": 2,
+          "probePassCount": 2
+        },
+        "pinIntegrity": {
+          "sampledCount": 3,
+          "retrievedCount": 3,
+          "results": [
+            {
+              "cid": "bafkreihu4zkbr26fkdd2pc2olen6k4r5ucf2zcvk3kq73yd3zecybf4cji",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            },
+            {
+              "cid": "bafkreiedftdwwm7kiezue7sfjzwrze55lraflbq4xaixjzgiybcw7rm2fy",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            },
+            {
+              "cid": "bafkreih4bzwgf7iirajr66uoerbtpjabjfnfwl57zictibbsk3ll43rfym",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            }
+          ]
+        },
+        "selfReport": {
+          "claimedPinned": true,
+          "matchesRetrieval": true
+        }
+      },
+      "ts": null,
+      "sig": null
+    },
+    {
+      "from": "op2",
+      "to": "op3",
+      "score": 100,
+      "metrics": {
+        "availability": {
+          "uptimeHours": 22.91,
+          "epochHours": 22.91
+        },
+        "service": {
+          "successRate": 1,
+          "probeCount": 2,
+          "probePassCount": 2
+        },
+        "pinIntegrity": {
+          "sampledCount": 3,
+          "retrievedCount": 3,
+          "results": [
+            {
+              "cid": "bafkreicaod6v2z7i6vudmwswefgz2cioaxfj3jdtqpzoucorvzbcoqqkga",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            },
+            {
+              "cid": "bafkreibcmhtqwqimgafmj75z7zyiqpnw53tmcx5wzykowcbpgjhkp5epa4",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            },
+            {
+              "cid": "bafkreig66hvmp4wnt7bjdvycq2uilzasf4g64iabf5q3cos3ot6o36yeky",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            }
+          ]
+        },
+        "selfReport": {
+          "claimedPinned": true,
+          "matchesRetrieval": true
+        }
+      },
+      "ts": null,
+      "sig": null
+    },
+    {
+      "from": "op3",
+      "to": "op1",
+      "score": 100,
+      "metrics": {
+        "availability": {
+          "uptimeHours": 22.87,
+          "epochHours": 22.87
+        },
+        "service": {
+          "successRate": 1,
+          "probeCount": 2,
+          "probePassCount": 2
+        },
+        "pinIntegrity": {
+          "sampledCount": 3,
+          "retrievedCount": 3,
+          "results": [
+            {
+              "cid": "bafkreihu4zkbr26fkdd2pc2olen6k4r5ucf2zcvk3kq73yd3zecybf4cji",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            },
+            {
+              "cid": "bafkreiedftdwwm7kiezue7sfjzwrze55lraflbq4xaixjzgiybcw7rm2fy",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            },
+            {
+              "cid": "bafkreih4bzwgf7iirajr66uoerbtpjabjfnfwl57zictibbsk3ll43rfym",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            }
+          ]
+        },
+        "selfReport": {
+          "claimedPinned": true,
+          "matchesRetrieval": true
+        }
+      },
+      "ts": null,
+      "sig": null
+    },
+    {
+      "from": "op3",
+      "to": "op2",
+      "score": 100,
+      "metrics": {
+        "availability": {
+          "uptimeHours": 22.64,
+          "epochHours": 22.64
+        },
+        "service": {
+          "successRate": 1,
+          "probeCount": 2,
+          "probePassCount": 2
+        },
+        "pinIntegrity": {
+          "sampledCount": 3,
+          "retrievedCount": 3,
+          "results": [
+            {
+              "cid": "bafkreibjhmp6pyoixsfz3x6vzea7r2bwywyjrwgexql3yk5p5vtyn3t4ue",
+              "retrieved": true,
+              "hasBlock": true,
+              "hasBlockProofValid": true
+            },
+            {
+              "cid": "bafkreibcmhtqwqimgafmj75z7zyiqpnw53tmcx5wzykowcbpgjhkp5epa4",
+              "retrieved": true,
+              "hasBlock": false,
+              "hasBlockProofValid": null
+            },
+            {
+              "cid": "bafkreicaod6v2z7i6vudmwswefgz2cioaxfj3jdtqpzoucorvzbcoqqkga",
+              "retrieved": true,
+              "hasBlock": false,
+              "hasBlockProofValid": null
+            }
+          ]
+        },
+        "selfReport": {
+          "claimedPinned": true,
+          "matchesRetrieval": true
+        }
+      },
+      "ts": null,
+      "sig": null
+    }
+  ]
+}
