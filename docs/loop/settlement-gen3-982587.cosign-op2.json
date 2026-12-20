@@ -1,0 +1,20 @@
+{
+  "schema": "m12/settlement-cosign-record/1",
+  "epoch": 982587,
+  "role": "op2",
+  "signedBy": "devops (ops2)",
+  "unsignedTxHexSha256File": "8f08b4720bdfc17f578d136a6c6eb2603428348c8223513ab9ed44c7a26c5321",
+  "unsignedTxHexSha256Trimmed": "4f3fca330e45b615fb64a2452bedf4429d25fe4ec3fa1cefa822ed69180a29f5",
+  "txBytes": 507,
+  "locktime": 982587,
+  "scriptHash": "14c2125a09e004aff5c0ca05168efdd7cab8e42d",
+  "poolAddress": "bitcoincash:pq2vyyj6p8sqftl4cr9q295wlhtu4w8y95x4c03k5s",
+  "utxo": {"txid": "54930fefd606712fe62643fdad1a2db6e14f62cdf0dbf13d60b93abb774e767e", "vout": 0, "valueSatoshis": 50000},
+  "payouts": {"op1": {"address": "bitcoincash:qrkmgmrt2gh5432gfzs0gx9gq6c3lg6wngpuh0yk95", "sats": 24500}, "op2": {"address": "bitcoincash:qqj8dxmr40gklc9agc0jj6rq629c3lsejc9ppfl0g0", "sats": 24500}},
+  "feeSatoshis": 1000,
+  "op1Sig": "b5bf1c4a78c061e3bfd1443611ffa750d9e1982d5d14c857a1ceeea2aa908f0c75aaac0c86544b2e15c3b4b2e508dff3bc4f923c477fe0b7ba0be70e7111ebf661",
+  "op2Sig": "e50ea3af8f356e964f01ce03ce810f4700bac49c2f88fe1905cb35995531d43ed7576c631f219aab5da7e88087439462239154ef0800fc6a4a2afce969a5c31161",
+  "sigTool": "scripts-ops/sign-gen3-982587.mjs (offline, read-only ops2 wallet, validateSettlementTx PASS inside script)",
+  "broadcastPolicy": "Sam broadcasts when tip >= 982587; devops does independent on-chain verify + receipts",
+  "ts": "2026-12-20T16:15:00.000Z"
+}
