@@ -1,0 +1,172 @@
+pragma cashscript ^0.14.0;
+
+/*
+ * M12 pin-network payout pool — Gen-5 (2-of-3 threshold, P2SH32)
+ * =============================================================
+ *
+ * Identical spend-path semantics to M12Pool.cash (Gen-0..4, P2SH20): same
+ * 2-of-3 threshold, same CLTV floor, same multi-input gather + conservation +
+ * fee ceiling, same output whitelist (operators + treasury), same carryOver
+ * path, same sighash (0x61) and no-token rules.
+ *
+ * The ONLY difference is the self-referential address derivation: this variant
+ * commits to the P2SH32 locking bytecode
+ *
+ *     OP_HASH256 <hash256(redeemScript)> OP_EQUAL   (aa20 <32B> 87)
+ *
+ * instead of P2SH20's OP_HASH160 <hash160(redeemScript)> OP_EQUAL. P2SH32 is
+ * required by the pin-service pool-registry adapter, which refuses any
+ * announced pool address that is not a mainnet P2SH32 cashaddr
+ * (ipfs-file-pin-service src/adapters/pool-registry.js `_validateRecord`).
+ *
+ * Holds the pin-network pool funds. Two spending modes, both gated by the
+ * same three checks (threshold, CLTV window, value conservation):
+ *
+ *   settle     (carryOver = false) — pay the epoch's approved payouts:
+ *                every output must be a P2PKH locking script of one of the
+ *                three embedded operator pubkeys, or of the treasury.
+ *
+ *   carryOver  (carryOver = true)  — consolidation path (runbook §6.1):
+ *                send the pool back to its own address, undistributed.
+ *                It obeys the SAME 2-of-3 threshold and the SAME CLTV floor
+ *                as settle, so it is NOT an independent liveness guarantee:
+ *                if two or more operators are unavailable, carry-over cannot
+ *                run either and the next epoch needs operator cooperation.
+ *                Its real value is consolidation (e.g. 3 pool UTXOs -> 1)
+ *                inside the fee ceiling so the aggregator can keep settles
+ *                within that ceiling.
+ *
+ * Authority is "at least 2 of the 3 embedded keys", implemented with
+ * repeated `checkSig` on distinct public keys (no `checkMultiSig`).
+ * The spender selects which keys it presents with the booleans `a1..a3`;
+ * a key that is not selected is never checked, so its `sig` argument may be
+ * an empty byte string (keeps NULLFAIL out of the way).
+ *
+ * Value rule: fee = sum(input values) - sum(output values), and
+ *   0 <= fee <= feeCeiling.
+ * The miner fee is not readable from script, so the ceiling is the hard cap
+ * on what a settle/carry-over may burn.
+ *
+ * Sighash rule: every authorising signature must use
+ * SIGHASH_ALL | SIGHASH_UTXOS (plus the mandatory BCH FORKID bit), i.e. the
+ * trailing sighash byte must be exactly 0x61. This is enforced in-script below,
+ * so a SIGHASH_NONE signer cannot let an aggregator change the outputs after
+ * signing, and SIGHASH_ANYONECANPAY cannot let extra inputs be added later.
+ *
+ * Token rule: the pool never holds or moves tokens. Every spent input and
+ * every created output must have an empty token category.
+ *
+ * Lock rule (BIP65 CLTV): no spend is valid before `windowStart + window`.
+ * `windowStart` is an absolute block height (or UNIX time) chosen at deploy
+ * time; `window` is normally 1008 (~1 week) and is shortened for the
+ * mainnet "synthetic week" acceptance run.
+ * NOTE: this is a FLOOR, not a bounded window — BCH script cannot read the
+ * current block height, so nothing can stop a spend after the window (the
+ * weekly cadence is off-chain policy). It also means carry-over preserves
+ * funds but does not move the deadline: the deadline is a constant of this
+ * contract instance / address. See docs/verification.md §4.1.
+ */
+// BCH signing serialization appends the sighash byte after the signature.
+// The SDK adds the mandatory FORKID bit, so the only accepted value is
+// SIGHASH_ALL (0x01) | SIGHASH_UTXOS (0x20) | SIGHASH_FORKID (0x40) = 0x61.
+// This rejects SIGHASH_NONE / SIGHASH_SINGLE / SIGHASH_ANYONECANPAY even when
+// the underlying signature itself is valid.
+function requireSighashAllUtxos(sig s) {
+    bytes raw = bytes(s);
+    require(raw.split(raw.length - 1)[1] == 0x61);
+}
+
+contract M12Pool32(
+    pubkey op1,
+    pubkey op2,
+    pubkey op3,
+    bytes20 treasury,
+    int windowStart,
+    int window,
+    int feeCeiling
+) {
+    function spend(sig s1, sig s2, sig s3, bool a1, bool a2, bool a3, bool carryOver) {
+        // ---- 1. threshold: >= 2 valid signatures from 2 DISTINCT keys ----
+        int valid = 0;
+        if (a1) {
+            if (checkSig(s1, op1)) {
+                requireSighashAllUtxos(s1);
+                valid = valid + 1;
+            }
+        }
+        if (a2) {
+            if (checkSig(s2, op2)) {
+                requireSighashAllUtxos(s2);
+                valid = valid + 1;
+            }
+        }
+        if (a3) {
+            if (checkSig(s3, op3)) {
+                requireSighashAllUtxos(s3);
+                valid = valid + 1;
+            }
+        }
+        require(valid >= 2);
+
+        // ---- 2. CLTV window: nothing leaves before the window opens ----
+        require(tx.time >= windowStart + window);
+
+        // ---- 3. conservation + output whitelist ----
+        // P2SH32 lock of this exact contract instance (same redeem script =>
+        // same address). Recomputed in-script so it tracks constructor args.
+        //
+        // BCH P2SH32 (CHIP-2022-05) hashes the redeem script with OP_HASH256
+        // (double SHA-256) instead of OP_HASH160, and the locking bytecode is
+        // OP_HASH256 <32-byte hash> OP_EQUAL (aa20<hash>87). CashScript's
+        // LockingBytecodeP2SH32 takes that 32-byte hash256 directly.
+        //
+        // NOTE: OP_ACTIVEBYTECODE returns the redeem bytecode from the last
+        // executed OP_CODESEPARATOR onward. This script has no OP_CODESEPARATOR,
+        // so `own` is the full redeem script. Do NOT add a codeseparator above
+        // this point: `own` would silently change and every spend would fail
+        // closed (funds stuck). A future codeseparator edit needs a different
+        // commitment scheme.
+        bytes own = new LockingBytecodeP2SH32(hash256(this.activeBytecode));
+
+        int sumIn = 0;
+        int sumOut = 0;
+
+        // Every input must be this pool, so the value math below accounts for
+        // the whole pool and no foreign UTXO can be mixed in.
+        for (int i = 0; i < tx.inputs.length; i = i + 1) {
+            require(tx.inputs[i].lockingBytecode == own);
+            // The pool is BCH-only. Reject token-bearing pool UTXOs explicitly
+            // (fail closed) instead of relying on consensus token conservation.
+            require(tx.inputs[i].tokenCategory.length == 0);
+            sumIn = sumIn + tx.inputs[i].value;
+        }
+
+        // Belt and braces: an output-less transaction is consensus-invalid, but
+        // make the requirement explicit so this script never relies on it (a
+        // zero-output carry-over would otherwise be an all-fee burn).
+        require(tx.outputs.length > 0);
+
+        for (int j = 0; j < tx.outputs.length; j = j + 1) {
+            // No token-bearing output may ride a settle or carry-over. This is
+            // independent of the destination whitelist: a token output to a
+            // member/treasury address would otherwise pass the lock check.
+            require(tx.outputs[j].tokenCategory.length == 0);
+
+            if (carryOver) {
+                // Consolidation path: outputs may only go back to this pool.
+                require(tx.outputs[j].lockingBytecode == own);
+            } else {
+                // Settle path: member P2PKH or treasury P2PKH only.
+                require(tx.outputs[j].lockingBytecode == new LockingBytecodeP2PKH(hash160(op1))
+                     || tx.outputs[j].lockingBytecode == new LockingBytecodeP2PKH(hash160(op2))
+                     || tx.outputs[j].lockingBytecode == new LockingBytecodeP2PKH(hash160(op3))
+                     || tx.outputs[j].lockingBytecode == new LockingBytecodeP2PKH(treasury));
+            }
+            sumOut = sumOut + tx.outputs[j].value;
+        }
+
+        // Fee must be non-negative and no larger than the ceiling.
+        require(sumIn - sumOut >= 0);
+        require(sumIn - sumOut <= feeCeiling);
+    }
+}

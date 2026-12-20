@@ -1,0 +1,149 @@
+{
+  "contractName": "M12Pool32",
+  "constructorInputs": [
+    {
+      "name": "op1",
+      "type": "pubkey"
+    },
+    {
+      "name": "op2",
+      "type": "pubkey"
+    },
+    {
+      "name": "op3",
+      "type": "pubkey"
+    },
+    {
+      "name": "treasury",
+      "type": "bytes20"
+    },
+    {
+      "name": "windowStart",
+      "type": "int"
+    },
+    {
+      "name": "window",
+      "type": "int"
+    },
+    {
+      "name": "feeCeiling",
+      "type": "int"
+    }
+  ],
+  "abi": [
+    {
+      "name": "spend",
+      "inputs": [
+        {
+          "name": "s1",
+          "type": "sig"
+        },
+        {
+          "name": "s2",
+          "type": "sig"
+        },
+        {
+          "name": "s3",
+          "type": "sig"
+        },
+        {
+          "name": "a1",
+          "type": "bool"
+        },
+        {
+          "name": "a2",
+          "type": "bool"
+        },
+        {
+          "name": "a3",
+          "type": "bool"
+        },
+        {
+          "name": "carryOver",
+          "type": "bool"
+        }
+      ]
+    }
+  ],
+  "bytecode": "828c7f77016188 OP_0 OP_DEFINE OP_10 OP_ROLL OP_0NOTEQUAL OP_11 OP_ROLL OP_0NOTEQUAL OP_12 OP_ROLL OP_0NOTEQUAL OP_13 OP_ROLL OP_0NOTEQUAL OP_0 OP_4 OP_ROLL OP_IF OP_11 OP_PICK OP_5 OP_PICK OP_CHECKSIG OP_IF OP_11 OP_PICK OP_0 OP_INVOKE OP_1ADD OP_ENDIF OP_ENDIF OP_3 OP_ROLL OP_IF OP_11 OP_PICK OP_5 OP_PICK OP_CHECKSIG OP_IF OP_11 OP_PICK OP_0 OP_INVOKE OP_1ADD OP_ENDIF OP_ENDIF OP_ROT OP_IF OP_11 OP_PICK OP_5 OP_PICK OP_CHECKSIG OP_IF OP_11 OP_PICK OP_0 OP_INVOKE OP_1ADD OP_ENDIF OP_ENDIF OP_2 OP_GREATERTHANOREQUAL OP_VERIFY OP_5 OP_ROLL OP_6 OP_ROLL OP_ADD OP_CHECKLOCKTIMEVERIFY OP_DROP aa20 OP_ACTIVEBYTECODE OP_HASH256 OP_CAT 87 OP_CAT OP_0 OP_0 OP_0 OP_BEGIN OP_DUP OP_TXINPUTCOUNT OP_LESSTHAN OP_DUP OP_TOALTSTACK OP_IF OP_DUP OP_UTXOBYTECODE OP_4 OP_PICK OP_EQUALVERIFY OP_DUP OP_UTXOTOKENCATEGORY OP_SIZE OP_NIP OP_0 OP_NUMEQUALVERIFY OP_2 OP_PICK OP_OVER OP_UTXOVALUE OP_ADD OP_2SWAP OP_NIP OP_ROT OP_1ADD OP_ENDIF OP_FROMALTSTACK OP_NOT OP_UNTIL OP_DROP OP_TXOUTPUTCOUNT OP_0 OP_GREATERTHAN OP_VERIFY OP_0 OP_BEGIN OP_DUP OP_TXOUTPUTCOUNT OP_LESSTHAN OP_DUP OP_TOALTSTACK OP_IF OP_DUP OP_OUTPUTTOKENCATEGORY OP_SIZE OP_NIP OP_0 OP_NUMEQUALVERIFY OP_4 OP_PICK OP_IF OP_DUP OP_OUTPUTBYTECODE OP_4 OP_PICK OP_EQUALVERIFY OP_ELSE OP_DUP OP_OUTPUTBYTECODE 76a914 OP_7 OP_PICK OP_HASH160 OP_CAT 88ac OP_CAT OP_EQUAL OP_OVER OP_OUTPUTBYTECODE 76a914 OP_9 OP_PICK OP_HASH160 OP_CAT 88ac OP_CAT OP_EQUAL OP_BOOLOR OP_OVER OP_OUTPUTBYTECODE 76a914 OP_10 OP_PICK OP_HASH160 OP_CAT 88ac OP_CAT OP_EQUAL OP_BOOLOR OP_OVER OP_OUTPUTBYTECODE 76a914 OP_11 OP_PICK OP_CAT 88ac OP_CAT OP_EQUAL OP_BOOLOR OP_VERIFY OP_ENDIF OP_2DUP OP_OUTPUTVALUE OP_ADD OP_ROT OP_DROP OP_SWAP OP_1ADD OP_ENDIF OP_FROMALTSTACK OP_NOT OP_UNTIL OP_DROP OP_2DUP OP_SUB OP_0 OP_GREATERTHANOREQUAL OP_VERIFY OP_SUB OP_7 OP_ROLL OP_LESSTHANOREQUAL OP_VERIFY OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_DROP OP_1",
+  "source": "pragma cashscript ^0.14.0;\n\n/*\n * M12 pin-network payout pool — Gen-5 (2-of-3 threshold, P2SH32)\n * =============================================================\n *\n * Identical spend-path semantics to M12Pool.cash (Gen-0..4, P2SH20): same\n * 2-of-3 threshold, same CLTV floor, same multi-input gather + conservation +\n * fee ceiling, same output whitelist (operators + treasury), same carryOver\n * path, same sighash (0x61) and no-token rules.\n *\n * The ONLY difference is the self-referential address derivation: this variant\n * commits to the P2SH32 locking bytecode\n *\n *     OP_HASH256 <hash256(redeemScript)> OP_EQUAL   (aa20 <32B> 87)\n *\n * instead of P2SH20's OP_HASH160 <hash160(redeemScript)> OP_EQUAL. P2SH32 is\n * required by the pin-service pool-registry adapter, which refuses any\n * announced pool address that is not a mainnet P2SH32 cashaddr\n * (ipfs-file-pin-service src/adapters/pool-registry.js `_validateRecord`).\n *\n * Holds the pin-network pool funds. Two spending modes, both gated by the\n * same three checks (threshold, CLTV window, value conservation):\n *\n *   settle     (carryOver = false) — pay the epoch's approved payouts:\n *                every output must be a P2PKH locking script of one of the\n *                three embedded operator pubkeys, or of the treasury.\n *\n *   carryOver  (carryOver = true)  — consolidation path (runbook §6.1):\n *                send the pool back to its own address, undistributed.\n *                It obeys the SAME 2-of-3 threshold and the SAME CLTV floor\n *                as settle, so it is NOT an independent liveness guarantee:\n *                if two or more operators are unavailable, carry-over cannot\n *                run either and the next epoch needs operator cooperation.\n *                Its real value is consolidation (e.g. 3 pool UTXOs -> 1)\n *                inside the fee ceiling so the aggregator can keep settles\n *                within that ceiling.\n *\n * Authority is \"at least 2 of the 3 embedded keys\", implemented with\n * repeated `checkSig` on distinct public keys (no `checkMultiSig`).\n * The spender selects which keys it presents with the booleans `a1..a3`;\n * a key that is not selected is never checked, so its `sig` argument may be\n * an empty byte string (keeps NULLFAIL out of the way).\n *\n * Value rule: fee = sum(input values) - sum(output values), and\n *   0 <= fee <= feeCeiling.\n * The miner fee is not readable from script, so the ceiling is the hard cap\n * on what a settle/carry-over may burn.\n *\n * Sighash rule: every authorising signature must use\n * SIGHASH_ALL | SIGHASH_UTXOS (plus the mandatory BCH FORKID bit), i.e. the\n * trailing sighash byte must be exactly 0x61. This is enforced in-script below,\n * so a SIGHASH_NONE signer cannot let an aggregator change the outputs after\n * signing, and SIGHASH_ANYONECANPAY cannot let extra inputs be added later.\n *\n * Token rule: the pool never holds or moves tokens. Every spent input and\n * every created output must have an empty token category.\n *\n * Lock rule (BIP65 CLTV): no spend is valid before `windowStart + window`.\n * `windowStart` is an absolute block height (or UNIX time) chosen at deploy\n * time; `window` is normally 1008 (~1 week) and is shortened for the\n * mainnet \"synthetic week\" acceptance run.\n * NOTE: this is a FLOOR, not a bounded window — BCH script cannot read the\n * current block height, so nothing can stop a spend after the window (the\n * weekly cadence is off-chain policy). It also means carry-over preserves\n * funds but does not move the deadline: the deadline is a constant of this\n * contract instance / address. See docs/verification.md §4.1.\n */\n// BCH signing serialization appends the sighash byte after the signature.\n// The SDK adds the mandatory FORKID bit, so the only accepted value is\n// SIGHASH_ALL (0x01) | SIGHASH_UTXOS (0x20) | SIGHASH_FORKID (0x40) = 0x61.\n// This rejects SIGHASH_NONE / SIGHASH_SINGLE / SIGHASH_ANYONECANPAY even when\n// the underlying signature itself is valid.\nfunction requireSighashAllUtxos(sig s) {\n    bytes raw = bytes(s);\n    require(raw.split(raw.length - 1)[1] == 0x61);\n}\n\ncontract M12Pool32(\n    pubkey op1,\n    pubkey op2,\n    pubkey op3,\n    bytes20 treasury,\n    int windowStart,\n    int window,\n    int feeCeiling\n) {\n    function spend(sig s1, sig s2, sig s3, bool a1, bool a2, bool a3, bool carryOver) {\n        // ---- 1. threshold: >= 2 valid signatures from 2 DISTINCT keys ----\n        int valid = 0;\n        if (a1) {\n            if (checkSig(s1, op1)) {\n                requireSighashAllUtxos(s1);\n                valid = valid + 1;\n            }\n        }\n        if (a2) {\n            if (checkSig(s2, op2)) {\n                requireSighashAllUtxos(s2);\n                valid = valid + 1;\n            }\n        }\n        if (a3) {\n            if (checkSig(s3, op3)) {\n                requireSighashAllUtxos(s3);\n                valid = valid + 1;\n            }\n        }\n        require(valid >= 2);\n\n        // ---- 2. CLTV window: nothing leaves before the window opens ----\n        require(tx.time >= windowStart + window);\n\n        // ---- 3. conservation + output whitelist ----\n        // P2SH32 lock of this exact contract instance (same redeem script =>\n        // same address). Recomputed in-script so it tracks constructor args.\n        //\n        // BCH P2SH32 (CHIP-2022-05) hashes the redeem script with OP_HASH256\n        // (double SHA-256) instead of OP_HASH160, and the locking bytecode is\n        // OP_HASH256 <32-byte hash> OP_EQUAL (aa20<hash>87). CashScript's\n        // LockingBytecodeP2SH32 takes that 32-byte hash256 directly.\n        //\n        // NOTE: OP_ACTIVEBYTECODE returns the redeem bytecode from the last\n        // executed OP_CODESEPARATOR onward. This script has no OP_CODESEPARATOR,\n        // so `own` is the full redeem script. Do NOT add a codeseparator above\n        // this point: `own` would silently change and every spend would fail\n        // closed (funds stuck). A future codeseparator edit needs a different\n        // commitment scheme.\n        bytes own = new LockingBytecodeP2SH32(hash256(this.activeBytecode));\n\n        int sumIn = 0;\n        int sumOut = 0;\n\n        // Every input must be this pool, so the value math below accounts for\n        // the whole pool and no foreign UTXO can be mixed in.\n        for (int i = 0; i < tx.inputs.length; i = i + 1) {\n            require(tx.inputs[i].lockingBytecode == own);\n            // The pool is BCH-only. Reject token-bearing pool UTXOs explicitly\n            // (fail closed) instead of relying on consensus token conservation.\n            require(tx.inputs[i].tokenCategory.length == 0);\n            sumIn = sumIn + tx.inputs[i].value;\n        }\n\n        // Belt and braces: an output-less transaction is consensus-invalid, but\n        // make the requirement explicit so this script never relies on it (a\n        // zero-output carry-over would otherwise be an all-fee burn).\n        require(tx.outputs.length > 0);\n\n        for (int j = 0; j < tx.outputs.length; j = j + 1) {\n            // No token-bearing output may ride a settle or carry-over. This is\n            // independent of the destination whitelist: a token output to a\n            // member/treasury address would otherwise pass the lock check.\n            require(tx.outputs[j].tokenCategory.length == 0);\n\n            if (carryOver) {\n                // Consolidation path: outputs may only go back to this pool.\n                require(tx.outputs[j].lockingBytecode == own);\n            } else {\n                // Settle path: member P2PKH or treasury P2PKH only.\n                require(tx.outputs[j].lockingBytecode == new LockingBytecodeP2PKH(hash160(op1))\n                     || tx.outputs[j].lockingBytecode == new LockingBytecodeP2PKH(hash160(op2))\n                     || tx.outputs[j].lockingBytecode == new LockingBytecodeP2PKH(hash160(op3))\n                     || tx.outputs[j].lockingBytecode == new LockingBytecodeP2PKH(treasury));\n            }\n            sumOut = sumOut + tx.outputs[j].value;\n        }\n\n        // Fee must be non-negative and no larger than the ceiling.\n        require(sumIn - sumOut >= 0);\n        require(sumIn - sumOut <= feeCeiling);\n    }\n}\n",
+  "fingerprint": "fc7d6c36056cd90830023ce071627636fbfd9a5fc9bb37f243419a182c74e274",
+  "debug": {
+    "bytecode": "07828c7f7701618800895a7a925b7a925c7a925d7a9200547a635b795579ac635b79008a8b6868537a635b795579ac635b79008a8b68687b635b795579ac635b79008a8b686852a269557a567a93b17502aa20c1aa7e01877e0000006576c39f766b6376c754798876ce8277009d527978c69372777b8b686c916675c400a069006576c49f766b6376d18277009d54796376cd5479886776cd0376a9145779a97e0288ac7e8778cd0376a9145979a97e0288ac7e879b78cd0376a9145a79a97e0288ac7e879b78cd0376a9145b797e0288ac7e879b69686ecc937b757c8b686c9166756e9400a26994577aa1696d6d6d6d7551",
+    "sourceMap": "74::77:1;;::::1;88:43:88:50:0;;;:52::59;;;:61::68;;;:70::84;;;90:20:90:21;91:12:91:14;;:16:96:9;92:25:92:27;;:29::32;;:16::33:1;:35:95:13:0;93:39:93:41;;:16::42:1;;94::94:34;92:35:95:13;91:16:96:9;97:12:97:14:0;;:16:102:9;98:25:98:27;;:29::32;;:16::33:1;:35:101:13:0;99:39:99:41;;:16::42:1;;100::100:34;98:35:101:13;97:16:102:9;103:12:103:14:0;:16:108:9;104:25:104:27;;:29::32;;:16::33:1;:35:107:13:0;105:39:105:41;;:16::42:1;;106::106:34;104:35:107:13;103:16:108:9;109:25:109:26:0;:16:::1;:8::28;112:27:112:38:0;;:41::47;;:27:::1;:8::49;;129:20:129:75:0;:54::73;:46::74:1;:20::75;;;131::131:21:0;132:21:132:22;136::136;:8:142:9;:24:136:25;:28::44;:24:::1;;;:57:142:9:0;137:30:137:31;:20::48:1;:52::55:0;;:12::57:1;140:30:140:31:0;:20::46:1;:::53;;:57::58:0;:12::60:1;141:20:141:25:0;;:38::39;:28::46:1;:20;:12::47;;;136:46:136:55;:57:142:9;;:8;;;147:16:147:33:0;:36::37;:16:::1;:8::39;149:21:149:22:0;:8:166:9;:24:149:25;:28::45;:24:::1;;;:58:166:9:0;153:31:153:32;:20::47:1;:::54;;:58::59:0;:12::61:1;155:16:155:25:0;;:27:158:13;157:35:157:36;:24::53:1;:57::60:0;;:16::62:1;158:19:164:13:0;160:35:160:36;:24::53:1;:57::95:0;:90::93;;:82::94:1;:57::95;;;:24;161:35:161:36:0;:24::53:1;:57::95:0;:90::93;;:82::94:1;:57::95;;;:24;160;162:35:162:36:0;:24::53:1;:57::95:0;:90::93;;:82::94:1;:57::95;;;:24;160;163:35:163:36:0;:24::53:1;:57::91:0;:82::90;;:57::91:1;;;:24;160;:16::93;158:19:164:13;165:21:165:42:0;:30::49:1;:21;:12::50;;;149:47:149:56;:58:166:9;;:8;;;169:16:169:30:0;::::1;:34::35:0;:16:::1;:8::37;170:16:170:30;:34::44:0;;:16:::1;:8::46;88:86:171:5;;;;;",
+    "logs": [],
+    "requires": [
+      {
+        "ip": 72,
+        "line": 109
+      },
+      {
+        "ip": 78,
+        "line": 112
+      },
+      {
+        "ip": 100,
+        "line": 137
+      },
+      {
+        "ip": 106,
+        "line": 140
+      },
+      {
+        "ip": 124,
+        "line": 147
+      },
+      {
+        "ip": 138,
+        "line": 153
+      },
+      {
+        "ip": 146,
+        "line": 157
+      },
+      {
+        "ip": 190,
+        "line": 160
+      },
+      {
+        "ip": 208,
+        "line": 169
+      },
+      {
+        "ip": 213,
+        "line": 170
+      }
+    ],
+    "sourceTags": "3:5:pv;6:8:pv;9:11:pv;12:14:pv;108:108:fu;109:112:lc;113:113:sc;191:191:fu;192:195:lc;196:196:sc",
+    "functions": [
+      {
+        "id": 0,
+        "name": "requireSighashAllUtxos",
+        "inputs": [
+          {
+            "name": "s",
+            "type": "sig"
+          }
+        ],
+        "bytecode": "828c7f77016188",
+        "sourceMap": "76:12:76:32:1;:22::36;:12::37;:::40;:44::48:0;:4::50:1",
+        "logs": [],
+        "requires": [
+          {
+            "ip": 5,
+            "line": 76
+          }
+        ]
+      }
+    ]
+  },
+  "compiler": {
+    "name": "cashc",
+    "version": "0.14.0",
+    "options": {
+      "enforceFunctionParameterTypes": true,
+      "enforceLocktimeGuard": true
+    }
+  },
+  "updatedAt": "2026-12-20T19:09:56.412Z"
+}

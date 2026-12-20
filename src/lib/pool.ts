@@ -9,11 +9,23 @@
 
 import { Contract, MockNetworkProvider, utils } from 'cashscript';
 import type { Artifact, NetworkProvider } from 'cashscript';
-import { binToHex, encodeCashAddress, hexToBin } from '@bitauth/libauth';
+import { binToHex, encodeCashAddress, hash256, hexToBin } from '@bitauth/libauth';
 
-/** Artifact produced by `npm run compile`. */
+/** Artifact produced by `npm run compile` (Gen-0..4 P2SH20 variant). */
 export const ARTIFACT_PATH = new URL('../contracts/artifacts/M12Pool.json', import.meta.url);
 export const CONTRACT_SOURCE = new URL('../contracts/M12Pool.cash', import.meta.url);
+
+/**
+ * Gen-5 P2SH32 variant. Identical spend-path semantics; only the self-reference
+ * (`LockingBytecodeP2SH32(hash256(this.activeBytecode))`) differs, because the
+ * pin-service pool-registry adapter requires announced pool addresses to be
+ * mainnet P2SH32.
+ */
+export const ARTIFACT32_PATH = new URL('../contracts/artifacts/M12Pool32.json', import.meta.url);
+export const CONTRACT32_SOURCE = new URL('../contracts/M12Pool32.cash', import.meta.url);
+
+/** Address/locking-script type of a pool instance. */
+export type ContractType = 'p2sh20' | 'p2sh32';
 
 export type Role = 'op1' | 'op2' | 'op3';
 
@@ -288,6 +300,23 @@ export function instantiatePool(
   }) as any;
 }
 
+/**
+ * Instantiate the Gen-5 P2SH32 pool variant (M12Pool32.cash). Same constructor
+ * args and same spend ABI as P2SH20; only the locking script type differs.
+ */
+export function instantiatePool32(
+  artifact: Artifact,
+  params: PoolParams,
+  provider: NetworkProvider,
+): Contract<Artifact, { constructorInputs: any; unlock: any }, 'p2sh32'> {
+  if (!params) throw new Error('instantiatePool32 requires params');
+  assertDistinctSignerKeys(params.op1, params.op2, params.op3);
+  return new Contract(artifact, toConstructorArgs(params) as any, {
+    provider,
+    contractType: 'p2sh32',
+  }) as any;
+}
+
 /** Absolute block height (or UNIX time) at which the window opens. */
 export function windowOpenHeight(params: PoolParams): bigint {
   return params.windowStart + params.window;
@@ -304,8 +333,19 @@ export function p2sh20Lock(redeemBytecode: Uint8Array): Uint8Array {
   return Uint8Array.from([0xa9, 0x14, ...utils.hash160(redeemBytecode), 0x87]);
 }
 
+/**
+ * BCH P2SH32 locking bytecode (CHIP-2022-05):
+ *   OP_HASH256 <hash256(redeemScript)> OP_EQUAL  =  aa20 <32-byte> 87
+ * The script hash is the *double* SHA-256 (hash256) of the redeem script, not
+ * hash160. This is the same construction CashScript's `contractType: 'p2sh32'`
+ * and `LockingBytecodeP2SH32` use.
+ */
+export function p2sh32Lock(redeemBytecode: Uint8Array): Uint8Array {
+  return Uint8Array.from([0xaa, 0x20, ...hash256(redeemBytecode), 0x87]);
+}
+
 export interface AddressInfo {
-  /** P2SH20 script hash (hash160 of the redeem script). */
+  /** Script hash of the redeem script (hash160 for P2SH20, hash256 for P2SH32). */
   scriptHash: string;
   /** Mainnet cash address. */
   mainnet: string;
@@ -313,7 +353,7 @@ export interface AddressInfo {
   mainnetTokenAware: string;
   /** Hex redeem script (constructor args + compiled body). */
   redeemScriptHex: string;
-  /** Hex P2SH20 locking bytecode that holds the funds. */
+  /** Hex P2SH locking bytecode that holds the funds. */
   lockingBytecodeHex: string;
   bytesize: number;
   contractType: string;
@@ -322,6 +362,51 @@ export interface AddressInfo {
 /** Provider that never touches the network and cannot send transactions. */
 export function offlineProvider(): MockNetworkProvider {
   return new MockNetworkProvider({ updateUtxoSet: false, validateTransactions: false });
+}
+
+function addressInfoFor(
+  artifact: Artifact,
+  params: PoolParams,
+  contractType: ContractType,
+  provider: NetworkProvider,
+): AddressInfo {
+  if (!params) throw new Error(`addressInfo(${contractType}) requires params`);
+  assertDistinctSignerKeys(params.op1, params.op2, params.op3);
+  const contract =
+    contractType === 'p2sh32'
+      ? instantiatePool32(artifact, params, provider)
+      : instantiatePool(artifact, params, provider);
+  const redeem = hexToBin(contract.bytecode);
+  const scriptHash = contractType === 'p2sh32' ? hash256(redeem) : utils.hash160(redeem);
+  const mainnet = encodeCashAddress({ prefix: 'bitcoincash', type: 'p2sh', payload: scriptHash });
+  const mainnetTokenAware = encodeCashAddress({
+    prefix: 'bitcoincash',
+    type: 'p2shWithTokens',
+    payload: scriptHash,
+  });
+  if (typeof mainnet === 'string' || typeof mainnetTokenAware === 'string') {
+    throw new Error(`failed to encode address: ${mainnet}`);
+  }
+  const expectedLock = contractType === 'p2sh32' ? p2sh32Lock(redeem) : p2sh20Lock(redeem);
+  const lockingBytecodeHex = binToHex(expectedLock);
+  // Cross-check against CashScript's own locking bytecode for this instance so
+  // a hash-function or encoding drift fails loudly instead of deriving an
+  // unspendable address.
+  if (contract.lockingBytecode !== lockingBytecodeHex) {
+    throw new Error(
+      `${contractType} locking bytecode mismatch: derived ${lockingBytecodeHex} != ` +
+        `CashScript ${contract.lockingBytecode}`,
+    );
+  }
+  return {
+    scriptHash: binToHex(scriptHash),
+    mainnet: mainnet.address,
+    mainnetTokenAware: mainnetTokenAware.address,
+    redeemScriptHex: contract.bytecode,
+    lockingBytecodeHex,
+    bytesize: contract.bytesize,
+    contractType: contract.contractType,
+  };
 }
 
 /**
@@ -335,27 +420,17 @@ export function addressInfo(
   params: PoolParams,
   provider: NetworkProvider = offlineProvider(),
 ): AddressInfo {
-  if (!params) throw new Error('addressInfo requires params');
-  assertDistinctSignerKeys(params.op1, params.op2, params.op3);
-  const contract = instantiatePool(artifact, params, provider);
-  const redeem = hexToBin(contract.bytecode);
-  const scriptHash = utils.hash160(redeem);
-  const mainnet = encodeCashAddress({ prefix: 'bitcoincash', type: 'p2sh', payload: scriptHash });
-  const mainnetTokenAware = encodeCashAddress({
-    prefix: 'bitcoincash',
-    type: 'p2shWithTokens',
-    payload: scriptHash,
-  });
-  if (typeof mainnet === 'string' || typeof mainnetTokenAware === 'string') {
-    throw new Error(`failed to encode address: ${mainnet}`);
-  }
-  return {
-    scriptHash: binToHex(scriptHash),
-    mainnet: mainnet.address,
-    mainnetTokenAware: mainnetTokenAware.address,
-    redeemScriptHex: contract.bytecode,
-    lockingBytecodeHex: binToHex(p2sh20Lock(redeem)),
-    bytesize: contract.bytesize,
-    contractType: contract.contractType,
-  };
+  return addressInfoFor(artifact, params, 'p2sh20', provider);
+}
+
+/**
+ * Derive the Gen-5 P2SH32 address (`OP_HASH256 <hash256(redeem)> OP_EQUAL`,
+ * `aa20<hash>87`) for the same params. Offline only.
+ */
+export function addressInfo32(
+  artifact: Artifact,
+  params: PoolParams,
+  provider: NetworkProvider = offlineProvider(),
+): AddressInfo {
+  return addressInfoFor(artifact, params, 'p2sh32', provider);
 }
