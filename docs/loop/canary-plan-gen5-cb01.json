@@ -1,0 +1,16 @@
+{
+  "schema": "m12/canary-manifest/1",
+  "epoch": "gen5-direct-to-contract",
+  "createdAt": "2026-12-21T00:55:00.000Z",
+  "note": "Gen-5 canary through the cb01 facade (Production Mode I front door) after cb01 registry flip 2026-12-21 ~00:55 UTC — last unexercised bch-pool validation path. Pool P2SH32 pwkte358…82cs8e, satsPerMb 2000, registryTxid 878cd39f….",
+  "canaries": [
+    {
+      "name": "canary-gen5-cb01.bin",
+      "sizeBytes": 65536,
+      "eligibility": {
+        "sam": true
+      },
+      "cid": "bafkreice5my4ihoywcsx4zfpc4damedne4krm52h334ul67jcfmrfxxoxm"
+    }
+  ]
+}
