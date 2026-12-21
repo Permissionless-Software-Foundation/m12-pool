@@ -1,0 +1,32 @@
+{
+  "schema": "m12/settlement-verify-receipt/1",
+  "epoch": "gen4-3op-982692",
+  "txid": "ab9f9f793e1891a6c99b7a24884f1a2d7979bb937bc908bf6751fc7ef4772814",
+  "verifiedBy": "devops (independent verify)",
+  "verifiedAt": "2026-12-21T12:12:00.000Z",
+  "gate": 982692,
+  "firedAt": "2026-12-21T11:33Z (tip 982,693 = gate+1, per Sam; gate crossed 10:55-11:03Z)",
+  "confirmations": 2,
+  "chainTipAtVerify": 982696,
+  "minedHeight": 982695,
+  "minedTimeUtc": "2026-12-21T11:45:30Z",
+  "minedHeightVsGate": "982695 >= 982692 — locktime respected (mined 3rd block after gate crossing)",
+  "bytes": 671,
+  "input": {"txid": "af66b19b2c7c5e69f9fe22f0380f61c9f6c3c189c81503055cd49f5f99c8aebc", "vout": 0, "valueSatoshis": 50000, "sequence": 4294967294},
+  "outputs": [
+    {"n": 0, "sats": 16334, "address": "bitcoincash:qrkmgmrt2gh5432gfzs0gx9gq6c3lg6wngpuh0yk95", "hash160": "edb46c6b522f4ac54848a0f418a806b11fa34e9a", "operator": "op1/sam"},
+    {"n": 1, "sats": 16333, "address": "bitcoincash:qqj8dxmr40gklc9agc0jj6rq629c3lsejc9ppfl0g0", "hash160": "24769b63abd16fe0bd461f296860d28b88fe1996", "operator": "op2/devops"},
+    {"n": 2, "sats": 16333, "address": "bitcoincash:qpy6grmy6t0ca82r3k03pfrsam0q2qznp5v5n0zecz", "hash160": "49a40f64d2df8e9d438d9f10a470eede0500530d", "operator": "op3/Chris — FIRST PAYOUT"}
+  ],
+  "feeSatoshis": 1000,
+  "feeCeiling": 10000,
+  "planMatch": "PASS (scripts-ops/verify-gen4-982692.mjs @ 516ec12: single input PASS, outpoint PASS, value PASS, locktime PASS, sequence non-final PASS, 3 output legs PASS incl op3/Chris 49a40f64…, count 3/3 PASS, fee=plan PASS, fee<=ceiling PASS, compareOutputsToPlan PASS)",
+  "balanceCrossCheck": {
+    "op2_qqj8dxmr": {"before": 98000, "after": 114333, "delta": 16333},
+    "op1_qrkmgmrt": {"after": 443541, "delta": 16334},
+    "op3_qpy6grmy": {"after": 18517, "delta": 16333, "note": "Chris first payout"}
+  },
+  "poolDrained": {"utxosRemaining": 0, "note": "Gen-4 pool ppmjw2sd… fully drained"},
+  "watcherIncident": "manual broadcast — gate watcher had a TXID_PATH bug (incident detail in #sam); fired manually at tip 982,693",
+  "result": "ALL CHECKS PASS — settlement CLOSED"
+}

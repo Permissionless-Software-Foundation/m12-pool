@@ -1,5 +1,5 @@
 import { makeLoopConfig, GEN0_LOOP } from '../src/loop/config.ts'
-import { binToHex, hexToBin } from '@bitauth/libauth'
+import { binToHex, hexToBin, hash160 } from '@bitauth/libauth'
 import { readFileSync } from 'node:fs'
 import { planFromJson } from '../src/loop/aggregate.ts'
 import { decodeSettlementTx, summarizeOutputs } from '../src/loop/tx.ts'
@@ -85,10 +85,14 @@ check(
 check('locktime == window open height', tx.locktime === Number(config.windowOpenHeight), `${tx.locktime} vs ${config.windowOpenHeight}`)
 check('input sequence non-final', input?.sequenceNumber === 0xfffffffe, `0x${(input?.sequenceNumber ?? 0).toString(16)}`)
 
-// Both outputs: values + hash160s, compared against the plan's payout legs.
+// Outputs: values + hash160s, compared against the plan's payout legs.
+// 3-op round (Gen-4): op3 leg included (hash160 = hash160(op3 pubkey) = 49a40f64…, Chris).
 const expected = [
   { valueSats: plan.samSats, hash160Hex: config.payout.sam.hash160Hex, label: 'sam/op1' },
   { valueSats: plan.devopsSats, hash160Hex: config.payout.devops.hash160Hex, label: 'devops/op2' },
+  ...(plan.op3Sats > 0n
+    ? [{ valueSats: plan.op3Sats, hash160Hex: binToHex(hash160(config.params.op3)), label: 'op3/Chris' }]
+    : []),
   ...(plan.treasurySats > 0n
     ? [{ valueSats: plan.treasurySats, hash160Hex: config.payout.treasury.hash160Hex, label: 'treasury' }]
     : []),
