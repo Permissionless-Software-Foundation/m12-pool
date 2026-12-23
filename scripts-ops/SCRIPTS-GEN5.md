@@ -186,6 +186,46 @@ Every P2SH32 form is hard-asserted (`contractType == 'p2sh32'`,
 `lockingBytecode == aa20<scriptHash>87`, 32-byte address payload) and the
 throwaway private keys are never printed or written.
 
+### 3c. Carry-over consolidation (when the pool outgrows one gather)
+
+A single gather of 19 pool UTXOs needs ~10 733 B at 1 sat/B, above the
+10 000-sat `feeCeiling` (docs/verification.md §4.2: max ~17 pool inputs).
+`consolidate-pool.mjs` spends k pool UTXOs in ONE tx via the contract's
+`carryOver` path and returns the value to the SAME pool address (one output):
+
+```bash
+# build: fetch ALL pool UTXOs, select the k largest, compose carryOver tx
+tsx scripts-ops/consolidate-pool.mjs \
+    --params docs/loop/gen6-pool.TEMPLATE.json \
+    --pool-address <pool-address> --script-hash <scriptHash> \
+    [--count 12] [--fee <sats>] [--utxos <cached-fulcrum.json>] \
+    [--out out/consolidate] [--window-open-height <n>]
+
+# sign + combine reuse the Gen-5 scripts: they detect consolidation.json
+# automatically and validate/VM-verify the carryOver unlock
+# (a1=true, a2=true, a3=false, carryOver=true)
+tsx scripts-ops/sign-gen5-pool.mjs out/consolidate <wallet-name> op1 \
+    --params <params.json> --pool-address <pool-address> --script-hash <scriptHash>
+tsx scripts-ops/sign-gen5-pool.mjs out/consolidate <wallet-name> op2 \
+    --params <params.json> --pool-address <pool-address> --script-hash <scriptHash>
+tsx scripts-ops/combine-gen5-pool.mjs out/consolidate <sig1-list> <sig2-list> \
+    --params <params.json> --pool-address <pool-address> --script-hash <scriptHash> \
+    [--out out/consolidate/final.hex]
+```
+
+- Selection rule: the k **largest** UTXOs by value, ties broken by txid then
+  vout, composed in fulcrum's deterministic order. `--count` defaults to 12.
+- Fee defaults to the estimated final tx size at 1 sat/B; explicit `--fee` is
+  also allowed. Either way it is HARD-REFUSED above `feeCeiling` or below the
+  1 sat/B minimum. 17 inputs fit under 10 000 sats, 18 do not.
+- Locktime = `windowStart + window` (same CLTV floor as a settle), non-final
+  sequences, `0x61` sighash, same redeem script as scriptCode.
+- `buildConsolidation` (`src/loop/consolidate.ts`) asserts conservation
+  (`sumOut + fee == sumIn`), output lock == pool lock, and runs
+  `simulateCarryOverVm` (BCH 2026 VM ACCEPT on a throwaway-key twin of the
+  carryOver path, since the unsigned tx cannot pass `checkSig` yet).
+- Writes `unsigned-tx.hex` + `consolidation.json`; **never broadcasts**.
+
 ### 4. Payout split (80/20)
 
 - Distributable = `sumIn - feeBudget`.
@@ -208,7 +248,9 @@ by ~570-600 bytes per extra pool input (single-input settle ~633 bytes,
 ceiling at 1 sat/B). Because the builder enforces the 1 sat/B relay minimum,
 **`--fee` must be raised as the pool accumulates UTXOs** (roughly
 `700 + 600 * N` sats). The contract's 10 000-sat `feeCeiling` caps a single
-gather at ~16-17 inputs; consolidate earlier if the pool approaches that.
+gather at ~16-17 inputs; consolidate earlier if the pool approaches that
+(`scripts-ops/consolidate-pool.mjs`, §3c — default count 12, 18 inputs is
+refused because the 1 sat/B fee would exceed 10 000 sats).
 
 ## Parameterisation
 

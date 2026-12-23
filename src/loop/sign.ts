@@ -29,7 +29,7 @@ import { SignatureTemplate } from 'cashscript';
 import { binToHex } from '@bitauth/libauth';
 import { fail, isEntrypoint, parseCli } from './cli.js';
 import { loadGen0Config, type LoopConfig } from './config.js';
-import { signSettlementForRole, signSettlementForRoleAllInputs, validateSettlementTx, decodeSettlementTx } from './tx.js';
+import { signSettlementForRole, signSettlementForRoleAllInputs, signConsolidationForRoleAllInputs, validateSettlementTx, decodeSettlementTx } from './tx.js';
 
 export type SigningRole = 'op1' | 'op2' | 'op3';
 
@@ -121,6 +121,28 @@ export function signSettlementWithWalletAllInputs(
   }
   return signSettlementForRoleAllInputs(config, txHex, wallet.privateKey, role).map((sig) =>
     binToHex(sig),
+  );
+}
+
+/**
+ * Sign EVERY input of a carry-over consolidation for `role` (same 0x61
+ * sighash / scriptCode as a settle, carryOver selection encoded at combine).
+ * Returns one 65-byte signature hex per input, in tx input order.
+ */
+export function signConsolidationWithWalletAllInputs(
+  config: LoopConfig,
+  txHex: string,
+  wallet: LoadedWallet,
+  role: SigningRole,
+): string[] {
+  const embedded = binToHex(config.params[role]);
+  if (binToHex(wallet.publicKey) !== embedded) {
+    throw new Error(
+      `wallet '${wallet.name}' is not the contract's ${role} key; refusing to sign`,
+    );
+  }
+  return signConsolidationForRoleAllInputs(config, txHex, wallet.privateKey, role).map(
+    (sig) => binToHex(sig),
   );
 }
 

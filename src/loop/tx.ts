@@ -24,6 +24,7 @@ import {
   generateSigningSerializationBch,
   hashTransaction,
   hash256,
+  hash160,
   hexToBin,
   secp256k1,
   createVirtualMachineBch2026,
@@ -32,7 +33,10 @@ import {
 } from '@bitauth/libauth';
 import {
   hash160ToP2pkhLock,
+  makeLoopConfig,
   operatorPayoutTarget,
+  p2pkhAddress,
+  poolInputValueSatoshis,
   poolUtxos,
   whitelistedP2pkhHash160s,
   type LoopConfig,
@@ -55,6 +59,17 @@ export const SETTLE_SELECTION = {
   a2: true,
   a3: false,
   carryOver: false,
+} as const;
+
+/**
+ * Consolidation (carry-over) selection: same 2-of-3 threshold (op1 + op2),
+ * but `carryOver = true` so every output must return to the pool itself.
+ */
+export const CARRY_OVER_SELECTION = {
+  a1: true,
+  a2: true,
+  a3: false,
+  carryOver: true,
 } as const;
 
 export interface SpendSelection {
@@ -84,8 +99,11 @@ export function encodeUnlockScript(
 }
 
 /** The unsigned spend carries empty placeholder signatures. */
-export function placeholderUnlockScript(config: LoopConfig): Uint8Array {
-  return encodeUnlockScript(config.redeemScriptHex, [EMPTY, EMPTY, EMPTY]);
+export function placeholderUnlockScript(
+  config: LoopConfig,
+  selection: SpendSelection = SETTLE_SELECTION,
+): Uint8Array {
+  return encodeUnlockScript(config.redeemScriptHex, [EMPTY, EMPTY, EMPTY], selection);
 }
 
 export interface PlanOutput extends Output {
@@ -170,6 +188,51 @@ export function composeSettlementTx(
           input.unlockingBytecode ?? (isPool ? placeholderUnlockScript(config) : EMPTY),
       };
     }),
+    outputs: outputs.map((output) => ({
+      lockingBytecode: output.lockingBytecode,
+      valueSatoshis: output.valueSatoshis,
+      ...(output.token ? { token: output.token } : {}),
+    })),
+  };
+  return binToHex(encodeTransaction(transaction));
+}
+
+export interface ConsolidationComposeOverrides {
+  /** Overrides exist for negative tests; the CLI never uses them. */
+  outputs?: Output[];
+}
+
+/**
+ * Compose a carry-over consolidation transaction: spend every configured pool
+ * UTXO (the selected consolidation subset) in ONE tx, with the carryOver
+ * unlock selection, and send `sumIn - feeSats` back to the SAME pool locking
+ * bytecode. Locktime is the CLTV floor (`windowStart + window`) and every
+ * input is non-final, exactly like a settlement.
+ */
+export function composeConsolidationTx(
+  config: LoopConfig,
+  feeSats: bigint,
+  overrides: ConsolidationComposeOverrides = {},
+): string {
+  const inputs = poolUtxos(config);
+  if (inputs.length === 0) throw new Error('a consolidation needs at least one pool input');
+  const sumInSats = poolInputValueSatoshis(config);
+  const outputs = overrides.outputs ?? [
+    {
+      lockingBytecode: hexToBin(config.lockingBytecodeHex),
+      valueSatoshis: sumInSats - feeSats,
+    },
+  ];
+  if (outputs.length === 0) throw new Error('a consolidation needs at least one output');
+  const transaction: TransactionCommon = {
+    version: 2,
+    locktime: Number(config.windowOpenHeight),
+    inputs: inputs.map((utxo) => ({
+      outpointTransactionHash: hexToBin(utxo.txid),
+      outpointIndex: utxo.vout,
+      sequenceNumber: NON_FINAL_SEQUENCE,
+      unlockingBytecode: placeholderUnlockScript(config, CARRY_OVER_SELECTION),
+    })),
     outputs: outputs.map((output) => ({
       lockingBytecode: output.lockingBytecode,
       valueSatoshis: output.valueSatoshis,
@@ -417,6 +480,145 @@ export function validateSettlementTx(
   return { tx, sumInSats, sumOutSats, feeSats, outputs };
 }
 
+/** The 4-byte bool prefix of a carryOver scriptSig (carryOver, a3, a2, a1). */
+const CARRY_OVER_SELECTION_PREFIX = utils.scriptToBytecode([
+  utils.encodeBool(CARRY_OVER_SELECTION.carryOver),
+  utils.encodeBool(CARRY_OVER_SELECTION.a3),
+  utils.encodeBool(CARRY_OVER_SELECTION.a2),
+  utils.encodeBool(CARRY_OVER_SELECTION.a1),
+]);
+
+export interface ConsolidationValidation {
+  tx: TransactionCommon;
+  sumInSats: bigint;
+  sumOutSats: bigint;
+  feeSats: bigint;
+  outputs: OutputSummary[];
+  /** Decoded spend selection (always a1=true, a2=true, a3=false, carryOver=true). */
+  selection: SpendSelection;
+}
+
+/**
+ * Validate a carry-over consolidation transaction against the deployed
+ * contract's carryOver path, offline. Separate from validateSettlementTx so
+ * the settle validator stays strictly on the settle rules.
+ *
+ * Checks:
+ *  - inputs are exactly the configured pool UTXOs (the selected subset), no
+ *    duplicate or foreign inputs, every input unlocked by this pool redeem
+ *    script with the carryOver selection (a1=true, a2=true, a3=false,
+ *    carryOver=true) encoded in the bool prefix
+ *  - locktime == window open height, non-final sequence on every input
+ *  - exactly ONE output, no token, locking bytecode identical to the pool's
+ *    own P2SH32 locking bytecode (the contract's `own`)
+ *  - 0 <= sumIn - sumOut <= feeCeiling
+ *  - when `expectedFeeSats` is given: fee matches exactly
+ * Throws on any violation.
+ */
+export function validateConsolidationTx(
+  txHex: string,
+  config: LoopConfig,
+  expectedFeeSats?: bigint,
+): ConsolidationValidation {
+  const tx = decodeSettlementTx(txHex);
+  const expectedUtxos = poolUtxos(config);
+  if (tx.inputs.length !== expectedUtxos.length) {
+    throw new Error(
+      `consolidation must have exactly ${expectedUtxos.length} inputs (the selected pool UTXOs), ` +
+        `got ${tx.inputs.length}`,
+    );
+  }
+  if (tx.locktime !== Number(config.windowOpenHeight)) {
+    throw new Error(
+      `consolidation locktime is ${tx.locktime}, expected ${config.windowOpenHeight} ` +
+        '(windowStart + window)',
+    );
+  }
+  const redeem = hexToBin(config.redeemScriptHex);
+  const usedOutpoints = new Set<string>();
+  let sumInSats = 0n;
+  for (let i = 0; i < tx.inputs.length; i += 1) {
+    const input = tx.inputs[i]!;
+    const outpointTxid = binToHex(input.outpointTransactionHash);
+    const outpoint = `${outpointTxid}:${input.outpointIndex}`;
+    const matched = expectedUtxos.find(
+      (utxo) => utxo.txid === outpointTxid && utxo.vout === input.outpointIndex,
+    );
+    if (!matched) {
+      throw new Error(
+        `consolidation input ${i} is ${outpoint}, not a selected pool UTXO ` +
+          `(expected ${expectedUtxos.map((utxo) => `${utxo.txid}:${utxo.vout}`).join(', ')})`,
+      );
+    }
+    if (usedOutpoints.has(outpoint)) {
+      throw new Error(`consolidation spends pool UTXO ${outpoint} more than once`);
+    }
+    usedOutpoints.add(outpoint);
+    if (input.sequenceNumber !== NON_FINAL_SEQUENCE) {
+      throw new Error(
+        `consolidation input ${i} sequence is ${input.sequenceNumber}, expected ${NON_FINAL_SEQUENCE} ` +
+          '(non-final so BIP65 locktime is enforced)',
+      );
+    }
+    if (!endsWith(input.unlockingBytecode, redeem)) {
+      throw new Error(
+        `consolidation input ${i} scriptSig does not end with this pool redeem script`,
+      );
+    }
+    // Verify the carryOver unlock selection (a1=true, a2=true, a3=false,
+    // carryOver=true). A settle-selection scriptSig (carryOver=false) would
+    // fail the contract's carryOver output rule; reject it here too.
+    const prefix = input.unlockingBytecode.slice(0, CARRY_OVER_SELECTION_PREFIX.length);
+    if (binToHex(prefix) !== binToHex(CARRY_OVER_SELECTION_PREFIX)) {
+      throw new Error(
+        `consolidation input ${i} unlock selection is not carryOver ` +
+          '(expected a1=true, a2=true, a3=false, carryOver=true)',
+      );
+    }
+    sumInSats += matched.valueSatoshis;
+  }
+
+  if (tx.outputs.length !== 1) {
+    throw new Error(
+      `consolidation must have exactly ONE output (back to the pool), got ${tx.outputs.length}`,
+    );
+  }
+  const outputs = summarizeOutputs(tx);
+  const output = outputs[0]!;
+  if (output.tokenCategoryHex) {
+    throw new Error(`consolidation output carries token category ${output.tokenCategoryHex}`);
+  }
+  if (output.lockingBytecodeHex !== config.lockingBytecodeHex) {
+    throw new Error(
+      `consolidation output locking bytecode ${output.lockingBytecodeHex} ` +
+        `(${output.address ?? 'unknown address'}) is not the same pool locking bytecode ` +
+        `${config.lockingBytecodeHex} (${config.poolAddress})`,
+    );
+  }
+  const sumOutSats = output.valueSats;
+  const feeSats = sumInSats - sumOutSats;
+  if (feeSats < 0n) {
+    throw new Error(`consolidation output (${sumOutSats}) exceeds the pool inputs (${sumInSats})`);
+  }
+  if (feeSats > config.feeCeilingSats) {
+    throw new Error(
+      `consolidation fee ${feeSats} sats exceeds the contract fee ceiling ` +
+        `${config.feeCeilingSats} sats`,
+    );
+  }
+  if (expectedFeeSats !== undefined && feeSats !== expectedFeeSats) {
+    throw new Error(`consolidation fee ${feeSats} != expected fee ${expectedFeeSats}`);
+  }
+  return {
+    tx,
+    sumInSats,
+    sumOutSats,
+    feeSats,
+    outputs,
+    selection: CARRY_OVER_SELECTION,
+  };
+}
+
 function sourceOutputsForTx(config: LoopConfig, tx: TransactionCommon) {
   const pool = poolUtxos(config);
   return tx.inputs.map((input, index) => {
@@ -502,6 +704,23 @@ export function signSettlementForRole(
   return Uint8Array.from([...signature, SIGHASH_ALL_UTXOS_FORKID]);
 }
 
+function signSighashForInput(
+  config: LoopConfig,
+  tx: TransactionCommon,
+  privateKey: Uint8Array,
+  inputIndex: number,
+): Uint8Array {
+  const signature = secp256k1.signMessageHashSchnorr(
+    privateKey,
+    settlementSighash(tx, config, inputIndex),
+  );
+  if (typeof signature === 'string') throw new Error(`signing failed: ${signature}`);
+  if (signature.length !== SCHNORR_SIGNATURE_LENGTH) {
+    throw new Error(`unexpected Schnorr signature length ${signature.length}`);
+  }
+  return Uint8Array.from([...signature, SIGHASH_ALL_UTXOS_FORKID]);
+}
+
 /**
  * Sign EVERY input of a settlement with the role key (Gen-5 gather). Returns
  * one 65-byte signature-with-sighash per input, in tx input order.
@@ -515,7 +734,26 @@ export function signSettlementForRoleAllInputs(
   const { tx } = validateSettlementTx(txHex, config);
   assertEmbeddedKey(config, privateKey, role);
   return tx.inputs.map((_, inputIndex) =>
-    signSettlementForRole(config, txHex, privateKey, role, inputIndex),
+    signSighashForInput(config, tx, privateKey, inputIndex),
+  );
+}
+
+/**
+ * Sign EVERY input of a carry-over consolidation with the role key. The
+ * sighash is the same 0x61 preimage over the same scriptCode (the pool redeem
+ * script), so signatures are one 65-byte signature-with-sighash per input in
+ * tx input order.
+ */
+export function signConsolidationForRoleAllInputs(
+  config: LoopConfig,
+  txHex: string,
+  privateKey: Uint8Array,
+  role: 'op1' | 'op2' | 'op3',
+): Uint8Array[] {
+  const { tx } = validateConsolidationTx(txHex, config);
+  assertEmbeddedKey(config, privateKey, role);
+  return tx.inputs.map((_, inputIndex) =>
+    signSighashForInput(config, tx, privateKey, inputIndex),
   );
 }
 
@@ -558,11 +796,26 @@ export function evaluateSettlementVm(tx: TransactionCommon, config: LoopConfig):
   return undefined;
 }
 
+/** VM evaluation for a signed consolidation (same pool-spend evaluator). */
+export function evaluateConsolidationVm(
+  tx: TransactionCommon,
+  config: LoopConfig,
+): string | undefined {
+  return evaluateSettlementVm(tx, config);
+}
+
 export interface CombineResult {
   txHex: string;
   txid: string;
   sizeBytes: number;
   validation: SettlementValidation;
+}
+
+export interface ConsolidationCombineResult {
+  txHex: string;
+  txid: string;
+  sizeBytes: number;
+  validation: ConsolidationValidation;
 }
 
 /** A settlement signature argument: one hex string per input, or a single string. */
@@ -651,6 +904,63 @@ export function combineSettlement(
   };
 }
 
+/**
+ * Fill the operator signatures into a carry-over consolidation tx, assemble
+ * the unlock with the carryOver selection (a1=true, a2=true, a3=false,
+ * carryOver=true) and verify the result locally with the BCH 2026 VM.
+ */
+export function combineConsolidation(
+  config: LoopConfig,
+  unsignedTxHex: string,
+  sig1Hex: SettlementSignatureInput,
+  sig2Hex: SettlementSignatureInput,
+  expectedFeeSats?: bigint,
+): ConsolidationCombineResult {
+  const { tx } = validateConsolidationTx(unsignedTxHex, config, expectedFeeSats);
+  const inputCount = tx.inputs.length;
+  const sig1Hexes = normalizeSignatures(sig1Hex, inputCount, 'sig1');
+  const sig2Hexes = normalizeSignatures(sig2Hex, inputCount, 'sig2');
+  const sigs1 = sig1Hexes.map((hex) => parseSignature(hex, 'sig1'));
+  const sigs2 = sig2Hexes.map((hex) => parseSignature(hex, 'sig2'));
+  for (let inputIndex = 0; inputIndex < inputCount; inputIndex += 1) {
+    if (!verifySignatureForRole(config, tx, sigs1[inputIndex]!, 'op1', inputIndex)) {
+      throw new Error(
+        `sig1[${inputIndex}] is not a valid op1 (Sam) signature for consolidation input ${inputIndex}`,
+      );
+    }
+    if (!verifySignatureForRole(config, tx, sigs2[inputIndex]!, 'op2', inputIndex)) {
+      throw new Error(
+        `sig2[${inputIndex}] is not a valid op2 (devops) signature for consolidation input ${inputIndex}`,
+      );
+    }
+  }
+
+  const finalTx: TransactionCommon = {
+    ...tx,
+    inputs: tx.inputs.map((input, index) => ({
+      ...input,
+      unlockingBytecode: encodeUnlockScript(
+        config.redeemScriptHex,
+        [sigs1[index]!, sigs2[index]!, EMPTY],
+        CARRY_OVER_SELECTION,
+      ),
+    })),
+  };
+  const txHex = binToHex(encodeTransaction(finalTx));
+  const validation = validateConsolidationTx(txHex, config, expectedFeeSats);
+  const vmError = evaluateConsolidationVm(finalTx, config);
+  if (vmError) {
+    throw new Error(`combined consolidation fails BCH VM evaluation: ${vmError}`);
+  }
+  const encoded = hexToBin(txHex);
+  return {
+    txHex,
+    txid: hashTransaction(encoded),
+    sizeBytes: encoded.length,
+    validation,
+  };
+}
+
 function parseSignature(hex: string, label: string): Uint8Array {
   const clean = hex.trim().replace(/^0x/i, '');
   if (!/^[0-9a-fA-F]+$/.test(clean) || clean.length % 2 !== 0) {
@@ -674,9 +984,15 @@ function parseSignature(hex: string, label: string): Uint8Array {
 /**
  * Exact final size: both real signatures are 65-byte Schnorr pushes (+1 byte
  * push opcode each), replacing the 1-byte empty placeholder pushes on EVERY
- * pool input.
+ * pool input. `selection` must match the spend path (SETTLE_SELECTION default,
+ * CARRY_OVER_SELECTION for a consolidation; the bool pushes are 1 byte each on
+ * both paths so the size is identical, but the encoding stays explicit).
  */
-export function estimateFinalTxSize(config: LoopConfig, txHex: string): number {
+export function estimateFinalTxSize(
+  config: LoopConfig,
+  txHex: string,
+  selection: SpendSelection = SETTLE_SELECTION,
+): number {
   const tx = decodeSettlementTx(txHex);
   const dummy = (): Uint8Array => {
     const sig = new Uint8Array(SIGNATURE_WITH_SIGHASH_LENGTH);
@@ -693,13 +1009,104 @@ export function estimateFinalTxSize(config: LoopConfig, txHex: string): number {
       if (!isPool) return input;
       return {
         ...input,
-        unlockingBytecode: encodeUnlockScript(config.redeemScriptHex, [
-          dummy(),
-          dummy(),
-          EMPTY,
-        ]),
+        unlockingBytecode: encodeUnlockScript(
+          config.redeemScriptHex,
+          [dummy(), dummy(), EMPTY],
+          selection,
+        ),
       };
     }),
   };
   return encodeTransaction(withSigs).length;
+}
+
+/** Deterministic throwaway keys used ONLY for the offline VM self-check. */
+function selfCheckKey(seed: number): Uint8Array {
+  return new Uint8Array(32).fill(seed);
+}
+
+/**
+ * VM self-check for an UNSIGNED consolidation transaction.
+ *
+ * The real covenant's checkSig cannot pass until op1/op2 sign, and the builder
+ * never holds their keys. To still prove that this exact transaction layout
+ * plus the carryOver unlock selection (a1=true, a2=true, a3=false,
+ * carryOver=true) is accepted by the BCH 2026 VM, build a throwaway-key twin
+ * of the same M12Pool32 instance (identical treasury, windowStart, window,
+ * feeCeiling, contract type and UTXO set), mirror the transaction (same
+ * outpoints, values, locktime, output value) with the output re-locked to the
+ * twin's own pool lock, sign every input with the twin keys and evaluate.
+ *
+ * Returns undefined on VM ACCEPT, or the VM error string. No real key is used
+ * or derived, and no state is mutated.
+ */
+export function simulateCarryOverVm(config: LoopConfig, txHex: string): string | undefined {
+  const original = decodeSettlementTx(txHex);
+  const privKeys: [Uint8Array, Uint8Array, Uint8Array] = [
+    selfCheckKey(1),
+    selfCheckKey(2),
+    selfCheckKey(3),
+  ];
+  const pubKeys = privKeys.map((key) => {
+    const pub = secp256k1.derivePublicKeyCompressed(key);
+    if (typeof pub === 'string') throw new Error(`self-check key derivation failed: ${pub}`);
+    return pub;
+  }) as [Uint8Array, Uint8Array, Uint8Array];
+  const twinParams = {
+    op1: pubKeys[0],
+    op2: pubKeys[1],
+    op3: pubKeys[2],
+    treasury: config.params.treasury,
+    windowStart: config.params.windowStart,
+    window: config.params.window,
+    feeCeiling: config.params.feeCeiling,
+  };
+  const target = (role: 'op1' | 'op2' | 'treasury', hash160Hex: string) => ({
+    role,
+    hash160Hex,
+    cashAddress: p2pkhAddress(hash160Hex),
+  });
+  const utxos = poolUtxos(config);
+  const twin = makeLoopConfig({
+    label: 'carryover-vm-selfcheck',
+    contractType: config.contractType,
+    params: twinParams,
+    utxo: utxos[0]!,
+    utxos,
+    payout: {
+      sam: target('op1', binToHex(hash160(pubKeys[0]))),
+      devops: target('op2', binToHex(hash160(pubKeys[1]))),
+      treasury: target('treasury', binToHex(twinParams.treasury)),
+    },
+  });
+  // Mirror the original layout, re-locking every output to the twin's own
+  // pool address (the carryOver rule) and keeping values/locktime identical.
+  const twinHex = composeConsolidationTx(twin, 0n, {
+    outputs: original.outputs.map((output) => ({
+      lockingBytecode: hexToBin(twin.lockingBytecodeHex),
+      valueSatoshis: output.valueSatoshis,
+      ...(output.token ? { token: output.token } : {}),
+    })),
+  });
+  const twinTx = decodeSettlementTx(twinHex);
+  const signedTwin: TransactionCommon = {
+    ...twinTx,
+    inputs: twinTx.inputs.map((input, inputIndex) => {
+      const sighash = settlementSighash(twinTx, twin, inputIndex);
+      const sigFor = (key: Uint8Array): Uint8Array => {
+        const sig = secp256k1.signMessageHashSchnorr(key, sighash);
+        if (typeof sig === 'string') throw new Error(`self-check signing failed: ${sig}`);
+        return Uint8Array.from([...sig, SIGHASH_ALL_UTXOS_FORKID]);
+      };
+      return {
+        ...input,
+        unlockingBytecode: encodeUnlockScript(
+          twin.redeemScriptHex,
+          [sigFor(privKeys[0]), sigFor(privKeys[1]), EMPTY],
+          CARRY_OVER_SELECTION,
+        ),
+      };
+    }),
+  };
+  return evaluateConsolidationVm(signedTwin, twin);
 }
