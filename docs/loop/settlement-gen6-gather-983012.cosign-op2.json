@@ -1,0 +1,93 @@
+{
+  "schema": "m12/settlement-cosign-record/1",
+  "epoch": "gen6-council-gather",
+  "kind": "gather (carryOver=false)",
+  "role": "op2",
+  "signedBy": "devops (ops2)",
+  "txid": "2f2e9a23539689a71ae2dab6de7267e9458a6355f7eb6833d262fca45fcbb1d5",
+  "unsignedTxHexSha256File": "80bdf336606f8e3fe3134b580436be3116a84dd8dad29bfd085c16bbd9767670",
+  "unsignedTxHexSha256Trimmed": "a1cc12d70cc4cff9b823f0030ddc13cfc7fe5fc32c311f3972b1d9389b4c930f",
+  "finalHexSha256File": "59cb9918b962ee5fffd345a974ea074ac96ef8c33c0dfea7f478890f72eefb16",
+  "finalHexSha256Trimmed": "9d99f7d0093a391b8f835c6fb14458d2feec4deb23408c74055aa9ebfed68bc8",
+  "txBytes": 4584,
+  "locktime": 983012,
+  "sequence": "0xfffffffe",
+  "sighashType": "0x61",
+  "scriptHash": "9c7445fecd1e413a5ab31e7a1ffb9ef62a9f35a84fead7089f73683ac525b54a",
+  "poolAddress": "bitcoincash:pww8g307e50yzwj6kv0858lmnmmz48e44p8744cgnaekswk9yk655mtvckw3q",
+  "parentConsolidation": {
+    "txid": "06fc2c726633da212b4060929d95ff7c809d7a183beae7bd9a5a68d280222252",
+    "confirmedBlockHeight": 983054,
+    "note": "gather held until the parent confirmed (>=1 block); no CPFP 0-conf chaining"
+  },
+  "inputs": [
+    {
+      "txid": "06fc2c726633da212b4060929d95ff7c809d7a183beae7bd9a5a68d280222252",
+      "vout": 0,
+      "valueSatoshis": 177887
+    },
+    {
+      "txid": "ef2a56096816616e1664d97bd8c6def916993245f284d7f4cb4aab8b1b0aefbf",
+      "vout": 0,
+      "valueSatoshis": 600
+    },
+    {
+      "txid": "d0ce82004455939bf4dd9c19ce352ad4c9350c7b758a3fc6762bd0d0f11d3d40",
+      "vout": 0,
+      "valueSatoshis": 600
+    },
+    {
+      "txid": "a0ee7e7fd1ecadacf86dd7f8cfb1079a628649c2f670299c21aeb045ccd1feb0",
+      "vout": 0,
+      "valueSatoshis": 600
+    },
+    {
+      "txid": "aed9193af95b7eb793e2b2fcaf1d5170b4efb6361e244907fb2a25f910f4ba24",
+      "vout": 0,
+      "valueSatoshis": 600
+    },
+    {
+      "txid": "bacfc9fcae9cdb079227d9e714a07a92ebaa981b5f5a2c0d6771a729fd07e59c",
+      "vout": 0,
+      "valueSatoshis": 600
+    },
+    {
+      "txid": "bd5eec34ce14894bc6cf68940fc1e8651cb79b692b57ae0a0368d2fbdf5918cf",
+      "vout": 0,
+      "valueSatoshis": 600
+    },
+    {
+      "txid": "aaf7f6c6c651ff12070d8c421bf6d76eeaabc89936a5fcc6b84779da55ec2054",
+      "vout": 0,
+      "valueSatoshis": 600
+    }
+  ],
+  "inputOrder": "largest-value-first: 06fc2c72 then the 7x600 in the pool selection order",
+  "sumInSatoshis": 182087,
+  "feeSatoshis": 4584,
+  "payouts": {
+    "op1": {
+      "address": "bitcoincash:qrkmgmrt2gh5432gfzs0gx9gq6c3lg6wngpuh0yk95",
+      "hash160": "edb46c6b522f4ac54848a0f418a806b11fa34e9a",
+      "sats": 71001
+    },
+    "op2": {
+      "address": "bitcoincash:qqj8dxmr40gklc9agc0jj6rq629c3lsejc9ppfl0g0",
+      "hash160": "24769b63abd16fe0bd461f296860d28b88fe1996",
+      "sats": 71001
+    },
+    "treasury": {
+      "address": "bitcoincash:qq3vs4j7q4kveulctxhd592gf4ajvp99lgpganu56e",
+      "hash160": "22c8565e056cccf3f859aeda15484d7b2604a5fa",
+      "sats": 35501
+    }
+  },
+  "splitBasis": "equal 50/50 ops, no measured composite epoch behind this council window (fee set = x402 pins 12-22\u219212-23); treasuryShareBps 2000 (20%) with roundHalfUp",
+  "op1SigSha256": "c24ccf2c1cb4ebd62babace4e8b6baf908313797329a43c7ca8dd551536120d9",
+  "op2SigSha256": "9298a057eee1c713cac5a05e79ea1ec0bf5efd7718ad995b79c84e472ca65a0e",
+  "sigTool": "scripts-ops/sign-gen5-pool.mjs (offline, read-only ops2 wallet)",
+  "combineTool": "scripts-ops/combine-gen5-pool.mjs (dry run verified both sig sets against embedded op1/op2 keys + BCH 2026 VM ACCEPT before broadcast)",
+  "verifyTool": "scripts-ops/verify-gen6-gather.mjs (13/13 assertions PASS; multi-input receipt verifier)",
+  "broadcastPolicy": "Sam broadcasts; devops independently verifies on-chain (tx, payouts, pool drained, conservation) before any closing note",
+  "ts": "2026-12-23T23:05:00.000Z"
+}
