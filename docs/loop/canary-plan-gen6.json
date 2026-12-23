@@ -2,13 +2,15 @@
   "schema": "m12/canary-manifest/1",
   "epoch": "gen6-council-epoch",
   "createdAt": "2026-12-21T17:45:00.000Z",
-  "note": "Gen-6 first canary — the claim validated against the FIRST COUNCIL-SIGNED registry epoch (registryTxid 3331ac8a…c08a, AT 0e86aa43…, pool P2SH32 pww8g307…tvckw3q, satsPerMb 2000, validFrom 982,884). Doubles as the PS009 v2 cutover gate: after this claim validates under authTier council, retire the interim controller env 3/3. Run AFTER tip ≥ 982,884 (Gen-6 current) AND after Gen-5 gather/settle. Route: cb01 facade (Production Mode I).",
+  "note": "Gen-6/7 council-epoch canary — PS009 v2 cutover gate. Claim validated against the current council-signed registry epoch. At run time (12-22 ~21:50Z, tip 982887) the payment-address serves the Gen-7 council epoch: pool P2SH32 pww8g307…tvckw3q, satsPerMb 5700, validFrom 982885, registryTxid 8a914563…41a (Gen-6 council epoch 3331ac8a… active 982884-982885). Route: cb01 facade (Production Mode I).",
   "canaries": [
     {
       "name": "canary-gen6-01.bin",
       "sizeBytes": 65536,
-      "eligibility": {},
-      "cid": null
+      "eligibility": {
+        "sam": true
+      },
+      "cid": "bafkreiamy3e5k4v7rkkfz2ibtrkwtz5ol4do644cl2qp7g4n5crzny3p3a"
     }
   ]
 }
