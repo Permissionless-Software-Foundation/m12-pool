@@ -1,10 +1,10 @@
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { binToHex, hash160, hexToBin } from '@bitauth/libauth'
 import { GEN0_LOOP, GEN5_CONTRACT_TYPE, makeLoopConfig, p2pkhAddress } from '../src/loop/config.ts'
 import { planFromJson } from '../src/loop/aggregate.ts'
 import { isEntrypoint } from '../src/loop/cli.ts'
-import { combineSettlement } from '../src/loop/tx.ts'
+import { combineConsolidation, combineSettlement } from '../src/loop/tx.ts'
 import { broadcastRawTransaction } from '../src/loop/combine.ts'
 
 // ---------------------------------------------------------------------------
@@ -13,6 +13,10 @@ import { broadcastRawTransaction } from '../src/loop/combine.ts'
 //   tsx scripts-ops/combine-gen5-pool.mjs <settle-dir> <sig1-list> <sig2-list> \
 //       --params <gen5-params.json> --pool-address <cashaddr> --script-hash <hex> \
 //       [--out <file>] [--broadcast] [--full-node-api <url>]
+//
+// Also handles a carryOver consolidation directory (consolidation.json from
+// consolidate-pool.mjs): same sighash/scriptCode, carried-over unlocking
+// selection a1=true, a2=true, a3=false, carryOver=true, VM-verified.
 //
 // <sig1-list>/<sig2-list> are comma-separated 65-byte signatures (one per
 // gathered input, tx input order) from op1 (Sam) and op2 (devops). The final
@@ -70,14 +74,24 @@ async function main() {
 
   const dir = resolve(settleDir)
   const txHex = readFileSync(resolve(dir, 'unsigned-tx.hex'), 'utf8').trim()
-  const planDoc = JSON.parse(readFileSync(resolve(dir, 'plan.json'), 'utf8'))
-  const settlement = planDoc.settlement ?? {}
-  const inputs = Array.isArray(settlement.inputs)
-    ? settlement.inputs
-    : settlement.input
-      ? [settlement.input]
-      : []
-  if (inputs.length === 0) fail('plan.json has no settlement input list')
+  const consolidationPath = resolve(dir, 'consolidation.json')
+  const isConsolidation = existsSync(consolidationPath)
+  const planDoc = JSON.parse(
+    readFileSync(isConsolidation ? consolidationPath : resolve(dir, 'plan.json'), 'utf8'),
+  )
+  let inputs
+  if (isConsolidation) {
+    inputs = Array.isArray(planDoc.inputs) ? planDoc.inputs : []
+    if (inputs.length === 0) fail('consolidation.json has no inputs list')
+  } else {
+    const settlement = planDoc.settlement ?? {}
+    inputs = Array.isArray(settlement.inputs)
+      ? settlement.inputs
+      : settlement.input
+        ? [settlement.input]
+        : []
+    if (inputs.length === 0) fail('plan.json has no settlement input list')
+  }
   const utxos = inputs.map((entry) => ({
     txid: entry.txid,
     vout: entry.vout,
@@ -133,17 +147,24 @@ async function main() {
     )
   }
 
-  const plan = planFromJson(planDoc)
   const splitSigs = (value) => value.split(',').map((entry) => entry.trim()).filter(Boolean)
   const sig1 = splitSigs(sig1Arg)
   const sig2 = splitSigs(sig2Arg)
-  const result = combineSettlement(
-    config,
-    txHex,
-    sig1.length === 1 ? sig1[0] : sig1,
-    sig2.length === 1 ? sig2[0] : sig2,
-    plan,
-  )
+  const result = isConsolidation
+    ? combineConsolidation(
+        config,
+        txHex,
+        sig1.length === 1 ? sig1[0] : sig1,
+        sig2.length === 1 ? sig2[0] : sig2,
+        BigInt(planDoc.feeSats),
+      )
+    : combineSettlement(
+        config,
+        txHex,
+        sig1.length === 1 ? sig1[0] : sig1,
+        sig2.length === 1 ? sig2[0] : sig2,
+        planFromJson(planDoc),
+      )
 
   if (typeof flags.out === 'string') {
     const outPath = resolve(flags.out)
@@ -158,6 +179,11 @@ async function main() {
   for (const output of result.validation.outputs) {
     console.error(`  output ${output.index}  ${output.valueSats} sats  ${output.address}`)
   }
+  console.error(
+    isConsolidation
+      ? 'spend path   carryOver (a1=true, a2=true, a3=false, carryOver=true)'
+      : 'spend path   settle (a1=true, a2=true, a3=false, carryOver=false)',
+  )
   console.error('BCH 2026 VM: ACCEPT (offline evaluation passed)')
 
   if (flags.broadcast === true) {

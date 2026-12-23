@@ -1,11 +1,16 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { binToHex, hash160, hexToBin } from '@bitauth/libauth'
 import { GEN0_LOOP, GEN5_CONTRACT_TYPE, makeLoopConfig, p2pkhAddress } from '../src/loop/config.ts'
 import { planFromJson } from '../src/loop/aggregate.ts'
-import { DEFAULT_WALLET_DIR, loadWallet, signSettlementWithWalletAllInputs } from '../src/loop/sign.ts'
+import {
+  DEFAULT_WALLET_DIR,
+  loadWallet,
+  signConsolidationWithWalletAllInputs,
+  signSettlementWithWalletAllInputs,
+} from '../src/loop/sign.ts'
 import { isEntrypoint } from '../src/loop/cli.ts'
-import { validateSettlementTx } from '../src/loop/tx.ts'
+import { validateConsolidationTx, validateSettlementTx } from '../src/loop/tx.ts'
 
 // ---------------------------------------------------------------------------
 // Gen-5 gather settlement signer (all inputs, one role).
@@ -14,11 +19,12 @@ import { validateSettlementTx } from '../src/loop/tx.ts'
 //       --params <gen5-params.json> --pool-address <cashaddr> --script-hash <hex> \
 //       [--wallet-dir <dir>]
 //
-// Reads <settle-dir>/unsigned-tx.hex + plan.json (written by
-// build-gen5-pool.mjs; the plan's settlement.inputs carry every gathered pool
-// UTXO outpoint + value), validates the tx offline, signs EVERY input with the
-// operator wallet and prints ONE comma-separated line of 65-byte
-// signature-with-sighash hex values (tx input order) to stdout.
+// Reads <settle-dir>/unsigned-tx.hex + plan.json (build-gen5-pool.mjs) or
+// consolidation.json (consolidate-pool.mjs; the carryOver path), validates
+// the tx offline, signs EVERY input with the operator wallet and prints ONE
+// comma-separated line of 65-byte signature-with-sighash hex values (tx input
+// order) to stdout. The 0x61 sighash preimage/scriptCode is identical for
+// settle and carryOver spends.
 //
 // Read-only on the wallet; no key material printed; NOTHING IS BROADCAST.
 // ---------------------------------------------------------------------------
@@ -91,14 +97,24 @@ async function main() {
   }
   const dir = resolve(settleDir)
   const txHex = readFileSync(resolve(dir, 'unsigned-tx.hex'), 'utf8').trim()
-  const planDoc = JSON.parse(readFileSync(resolve(dir, 'plan.json'), 'utf8'))
-  const settlement = planDoc.settlement ?? {}
-  const inputs = Array.isArray(settlement.inputs)
-    ? settlement.inputs
-    : settlement.input
-      ? [settlement.input]
-      : []
-  if (inputs.length === 0) fail('plan.json has no settlement input list')
+  const consolidationPath = resolve(dir, 'consolidation.json')
+  const isConsolidation = existsSync(consolidationPath)
+  const planDoc = JSON.parse(
+    readFileSync(isConsolidation ? consolidationPath : resolve(dir, 'plan.json'), 'utf8'),
+  )
+  let inputs
+  if (isConsolidation) {
+    inputs = Array.isArray(planDoc.inputs) ? planDoc.inputs : []
+    if (inputs.length === 0) fail('consolidation.json has no inputs list')
+  } else {
+    const settlement = planDoc.settlement ?? {}
+    inputs = Array.isArray(settlement.inputs)
+      ? settlement.inputs
+      : settlement.input
+        ? [settlement.input]
+        : []
+    if (inputs.length === 0) fail('plan.json has no settlement input list')
+  }
   const utxos = inputs.map((entry) => ({
     txid: entry.txid,
     vout: entry.vout,
@@ -107,7 +123,9 @@ async function main() {
 
   const { params, treasuryHash, target, hash160Hex } = configFromParams(flags)
   const config = makeLoopConfig({
-    label: settlement.label ?? docLabel(flags),
+    label: isConsolidation
+      ? 'pool-consolidation'
+      : (planDoc.settlement?.label ?? docLabel(flags)),
     params,
     contractType: GEN5_CONTRACT_TYPE,
     utxo: utxos[0],
@@ -137,15 +155,21 @@ async function main() {
     )
   }
 
-  const plan = planFromJson(planDoc)
-  validateSettlementTx(txHex, config, plan)
   const walletDir =
     typeof flags['wallet-dir'] === 'string' ? resolve(flags['wallet-dir']) : DEFAULT_WALLET_DIR
   const wallet = loadWallet(walletDir, walletName)
-  const sigs = signSettlementWithWalletAllInputs(config, txHex, wallet, role)
+  let sigs
+  if (isConsolidation) {
+    validateConsolidationTx(txHex, config, BigInt(planDoc.feeSats))
+    sigs = signConsolidationWithWalletAllInputs(config, txHex, wallet, role)
+  } else {
+    const plan = planFromJson(planDoc)
+    validateSettlementTx(txHex, config, plan)
+    sigs = signSettlementWithWalletAllInputs(config, txHex, wallet, role)
+  }
   console.error(
-    `signed ${role} (${utxos.length} inputs) with wallet '${wallet.name}' -> ` +
-      `${sigs.length} x 65-byte sigs, sighash 0x61; NOT BROADCAST`,
+    `signed ${role} (${utxos.length} inputs${isConsolidation ? ', carryOver consolidation' : ''}) ` +
+      `with wallet '${wallet.name}' -> ${sigs.length} x 65-byte sigs, sighash 0x61; NOT BROADCAST`,
   )
   process.stdout.write(`${sigs.join(',')}\n`)
 }
