@@ -19,6 +19,12 @@ import {
 // ---------------------------------------------------------------------------
 // M12Pool32 (P2SH32) carry-over consolidation builder (PARAMETERIZED)
 //
+// TRIGGER (docs/verification.md §4.2): run a carry-over consolidation whenever
+// the pool UTXOs cross 12 — do NOT wait until a settle is due. At 18+ inputs a
+// gather within the 10 000-sat feeCeiling is impossible at 1 sat/B (19 inputs
+// would need ~10 733 B = 10 733 sats > 10 000), so an unconsolidated pool
+// blocks the next weekly settle — this happened to Gen-6 on 2026-12-23.
+//
 // A single gather settlement of 19 pool UTXOs costs ~10 733 B at 1 sat/B,
 // above the contract's 10 000-sat feeCeiling (docs/verification.md §4.2).
 // This script consolidates k pool UTXOs into ONE pool UTXO via the contract's
@@ -29,7 +35,8 @@ import {
 //     (a1=true, a2=true, a3=false, carryOver=true)
 //   - ONE output back to the SAME pool address: value = sumIn - fee
 //   - locktime = windowStart + window (CLTV floor), non-final sequences
-//   - fee defaults to the estimated final tx size at 1 sat/B; HARD-REFUSES
+//   - fee defaults to the serialized final tx size at 1 sat/B (built with
+//     65-byte signature placeholders = exact signed size); HARD-REFUSES
 //     if fee > feeCeiling (10000) or below the 1 sat/B minimum
 //   - validates offline, asserts conservation and runs the BCH 2026 VM
 //     carryOver self-check

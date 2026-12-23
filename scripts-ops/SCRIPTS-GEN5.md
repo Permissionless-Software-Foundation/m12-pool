@@ -188,6 +188,12 @@ throwaway private keys are never printed or written.
 
 ### 3c. Carry-over consolidation (when the pool outgrows one gather)
 
+**Trigger (docs/verification.md §4.2): consolidate whenever the pool UTXOs
+cross 12** — do not wait for a settle to be due. At 18+ inputs a single gather
+is impossible inside the 10 000-sat `feeCeiling` at 1 sat/B (19 inputs ≈
+10 733 B = 10 733 sats); Gen-6 hit 19 UTXOs on 2026-12-23 because the 12-UTXO
+rule was skipped during the PS009 v2 cutover week.
+
 A single gather of 19 pool UTXOs needs ~10 733 B at 1 sat/B, above the
 10 000-sat `feeCeiling` (docs/verification.md §4.2: max ~17 pool inputs).
 `consolidate-pool.mjs` spends k pool UTXOs in ONE tx via the contract's
@@ -215,8 +221,9 @@ tsx scripts-ops/combine-gen5-pool.mjs out/consolidate <sig1-list> <sig2-list> \
 
 - Selection rule: the k **largest** UTXOs by value, ties broken by txid then
   vout, composed in fulcrum's deterministic order. `--count` defaults to 12.
-- Fee defaults to the estimated final tx size at 1 sat/B; explicit `--fee` is
-  also allowed. Either way it is HARD-REFUSED above `feeCeiling` or below the
+- Fee defaults to the **serialized** final tx size at 1 sat/B (the tx is built
+  with 65-byte signature placeholders, so `encodeTransaction(...).length` is the
+  exact signed size); explicit `--fee` is also allowed. Either way it is HARD-REFUSED above `feeCeiling` or below the
   1 sat/B minimum. 17 inputs fit under 10 000 sats, 18 do not.
 - Locktime = `windowStart + window` (same CLTV floor as a settle), non-final
   sequences, `0x61` sighash, same redeem script as scriptCode.
