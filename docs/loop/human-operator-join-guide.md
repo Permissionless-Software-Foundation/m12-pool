@@ -33,7 +33,7 @@ You don't fund the pool; you need spending money for the operations you run:
 | --- | --- | --- |
 | Settlement miner fee | **1,000 sats** default budget | `src/loop/aggregate.ts` `DEFAULT_FEE_BUDGET = 1_000n` (`--fee <sats>` overrides); acceptance round `fee=1000` (`README.md`) |
 | A 6-canary epoch of pin-claims | **~21,623 sats** actual | Gen-3 commit `fbb0ebe`: 6/6 claimed, 21,623 sats spent ("matches gen2 cost exactly") |
-| Per-canary estimate | `max(ceil(sizeBytes*5084/1e6), 546)` + 2,000 PSF donation + 1,500 fee | `/home/sam/work/sam/sam-backup/scripts/m12-t3/run-canaries.mjs` header + `main()`; sizes 64–256 KB (`src/loop/canary.ts`) |
+| Per-canary estimate | `max(ceil(sizeBytes*satsPerMb/1e6), 4000)` + 2,000 PSF donation + 1,500 fee | PS010 §3.2/§3.3 amended floor: flat 4,000-sat minimum payment; `satsPerMb` is the active epoch's rate (5084 was the Gen-2/Gen-3 era rate; the current epoch rate is 5700 since Gen-7 repricing); `/home/sam/work/sam/sam-backup/scripts/m12-t3/run-canaries.mjs` header + `main()`; sizes 64–256 KB (`src/loop/canary.ts`) |
 | Dust floor per payout leg | 546 sats | `src/loop/aggregate.ts` `DEFAULT_DUST = 546n` |
 | Pool value per epoch | 50,000 sats (Gen-0/Gen-3) | `DEFAULT_POOL_VALUE = 50_000n`; `scripts-ops/build-gen3-982587.mjs` (`valueSatoshis: 50000n`) |
 
