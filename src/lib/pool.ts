@@ -24,8 +24,31 @@ export const CONTRACT_SOURCE = new URL('../contracts/M12Pool.cash', import.meta.
 export const ARTIFACT32_PATH = new URL('../contracts/artifacts/M12Pool32.json', import.meta.url);
 export const CONTRACT32_SOURCE = new URL('../contracts/M12Pool32.cash', import.meta.url);
 
-/** Address/locking-script type of a pool instance. */
-export type ContractType = 'p2sh20' | 'p2sh32';
+/**
+ * M12Pool33 (Gen-6) P2SH32 variant: permissionless carry-over consolidation +
+ * input-proportional fee bound (`600 * nInputs + 2000`), no `feeCeiling`
+ * constructor arg. Still P2SH32 (same self-reference as Gen-5).
+ */
+export const ARTIFACT33_PATH = new URL('../contracts/artifacts/M12Pool33.json', import.meta.url);
+export const CONTRACT33_SOURCE = new URL('../contracts/M12Pool33.cash', import.meta.url);
+
+/**
+ * Address/locking-script type (generation) of a pool instance:
+ *  - 'p2sh20'       Gen-0..4 M12Pool.cash (constructor includes feeCeiling)
+ *  - 'p2sh32'       Gen-5 M12Pool32.cash (P2SH32, constructor includes feeCeiling)
+ *  - 'p2sh32-gen6'  M12Pool33.cash (P2SH32, no feeCeiling constructor arg)
+ */
+export type ContractType = 'p2sh20' | 'p2sh32' | 'p2sh32-gen6';
+
+/** True for both P2SH32 generations (Gen-5 M12Pool32 and Gen-6 M12Pool33). */
+export function isP2sh32Type(contractType: ContractType): boolean {
+  return contractType === 'p2sh32' || contractType === 'p2sh32-gen6';
+}
+
+/** True only for the Gen-6 M12Pool33 contract (permissionless carry-over). */
+export function isGen6Type(contractType: ContractType): boolean {
+  return contractType === 'p2sh32-gen6';
+}
 
 export type Role = 'op1' | 'op2' | 'op3';
 
@@ -65,7 +88,12 @@ export interface PoolParams {
   treasury: Uint8Array;
   windowStart: bigint;
   window: bigint;
-  feeCeiling: bigint;
+  /**
+   * Hard fee-ceiling constructor arg. Required by Gen-0..5 (M12Pool /
+   * M12Pool32); ABSENT/ignored for M12Pool33 (Gen-6), whose in-script bound is
+   * the input-proportional formula `600 * nInputs + 2000`.
+   */
+  feeCeiling?: bigint;
 }
 
 /** Gen-0 non-address defaults (runbook §6). windowStart/treasury have NO default. */
@@ -171,7 +199,7 @@ export function assertValidWindowAndFee(params: PoolParams): void {
   if (params.window <= 0n) {
     throw new Error(`window must be > 0, got ${params.window}`);
   }
-  if (params.feeCeiling <= 0n) {
+  if (params.feeCeiling !== undefined && params.feeCeiling <= 0n) {
     throw new Error(`feeCeiling must be > 0, got ${params.feeCeiling}`);
   }
   const open = windowOpenHeight(params);
@@ -269,7 +297,7 @@ export function compileProbeParams(): PoolParams {
   };
 }
 
-/** Constructor args in the order declared by the contract. */
+/** Constructor args in the order declared by M12Pool / M12Pool32 (7 args). */
 export function toConstructorArgs(p: PoolParams): [
   Uint8Array, // op1 (pubkey)
   Uint8Array, // op2 (pubkey)
@@ -279,7 +307,25 @@ export function toConstructorArgs(p: PoolParams): [
   bigint, // window (int)
   bigint, // feeCeiling (int)
 ] {
+  if (p.feeCeiling === undefined) {
+    throw new Error('Gen-0..5 pool params require feeCeiling (M12Pool33 uses toConstructorArgs33)');
+  }
   return [p.op1, p.op2, p.op3, p.treasury, p.windowStart, p.window, p.feeCeiling];
+}
+
+/**
+ * Constructor args in the order declared by M12Pool33 (6 args — no
+ * feeCeiling; the fee bound is the in-script formula `600 * nInputs + 2000`).
+ */
+export function toConstructorArgs33(p: PoolParams): [
+  Uint8Array, // op1 (pubkey)
+  Uint8Array, // op2 (pubkey)
+  Uint8Array, // op3 (pubkey)
+  Uint8Array, // treasury (bytes20)
+  bigint, // windowStart (int)
+  bigint, // window (int)
+] {
+  return [p.op1, p.op2, p.op3, p.treasury, p.windowStart, p.window];
 }
 
 /**
@@ -312,6 +358,24 @@ export function instantiatePool32(
   if (!params) throw new Error('instantiatePool32 requires params');
   assertDistinctSignerKeys(params.op1, params.op2, params.op3);
   return new Contract(artifact, toConstructorArgs(params) as any, {
+    provider,
+    contractType: 'p2sh32',
+  }) as any;
+}
+
+/**
+ * Instantiate the Gen-6 M12Pool33 P2SH32 pool variant. Same spend ABI as
+ * Gen-5, but 6 constructor args (no feeCeiling) and permissionless carry-over.
+ * The locking-script type is still P2SH32.
+ */
+export function instantiatePool33(
+  artifact: Artifact,
+  params: PoolParams,
+  provider: NetworkProvider,
+): Contract<Artifact, { constructorInputs: any; unlock: any }, 'p2sh32'> {
+  if (!params) throw new Error('instantiatePool33 requires params');
+  assertDistinctSignerKeys(params.op1, params.op2, params.op3);
+  return new Contract(artifact, toConstructorArgs33(params) as any, {
     provider,
     contractType: 'p2sh32',
   }) as any;
@@ -373,11 +437,13 @@ function addressInfoFor(
   if (!params) throw new Error(`addressInfo(${contractType}) requires params`);
   assertDistinctSignerKeys(params.op1, params.op2, params.op3);
   const contract =
-    contractType === 'p2sh32'
-      ? instantiatePool32(artifact, params, provider)
-      : instantiatePool(artifact, params, provider);
+    contractType === 'p2sh32-gen6'
+      ? instantiatePool33(artifact, params, provider)
+      : contractType === 'p2sh32'
+        ? instantiatePool32(artifact, params, provider)
+        : instantiatePool(artifact, params, provider);
   const redeem = hexToBin(contract.bytecode);
-  const scriptHash = contractType === 'p2sh32' ? hash256(redeem) : utils.hash160(redeem);
+  const scriptHash = isP2sh32Type(contractType) ? hash256(redeem) : utils.hash160(redeem);
   const mainnet = encodeCashAddress({ prefix: 'bitcoincash', type: 'p2sh', payload: scriptHash });
   const mainnetTokenAware = encodeCashAddress({
     prefix: 'bitcoincash',
@@ -387,7 +453,7 @@ function addressInfoFor(
   if (typeof mainnet === 'string' || typeof mainnetTokenAware === 'string') {
     throw new Error(`failed to encode address: ${mainnet}`);
   }
-  const expectedLock = contractType === 'p2sh32' ? p2sh32Lock(redeem) : p2sh20Lock(redeem);
+  const expectedLock = isP2sh32Type(contractType) ? p2sh32Lock(redeem) : p2sh20Lock(redeem);
   const lockingBytecodeHex = binToHex(expectedLock);
   // Cross-check against CashScript's own locking bytecode for this instance so
   // a hash-function or encoding drift fails loudly instead of deriving an
@@ -405,7 +471,7 @@ function addressInfoFor(
     redeemScriptHex: contract.bytecode,
     lockingBytecodeHex,
     bytesize: contract.bytesize,
-    contractType: contract.contractType,
+    contractType,
   };
 }
 
@@ -433,4 +499,17 @@ export function addressInfo32(
   provider: NetworkProvider = offlineProvider(),
 ): AddressInfo {
   return addressInfoFor(artifact, params, 'p2sh32', provider);
+}
+
+/**
+ * Derive the Gen-6 M12Pool33 P2SH32 address (same `aa20<hash256>87` locking
+ * form as Gen-5, different redeem script: no feeCeiling arg, permissionless
+ * carry-over + formula fee bound). Offline only.
+ */
+export function addressInfo33(
+  artifact: Artifact,
+  params: PoolParams,
+  provider: NetworkProvider = offlineProvider(),
+): AddressInfo {
+  return addressInfoFor(artifact, params, 'p2sh32-gen6', provider);
 }

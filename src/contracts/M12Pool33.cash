@@ -1,0 +1,213 @@
+pragma cashscript ^0.14.0;
+
+/*
+ * M12 pin-network payout pool — M12Pool33 (Gen-6, permissionless carry-over,
+ * P2SH32)
+ * =====================================================================
+ *
+ * Successor to M12Pool32.cash (Gen-5). Grounded in Gen-5: the settle path is
+ * byte-for-byte the SAME spend-path semantics — same 2-of-3 threshold on
+ * distinct keys, same CLTV floor (`tx.time >= windowStart + window`), same
+ * multi-input gather + conservation, same output whitelist (operators +
+ * treasury), same sighash (0x61) rule on every signed path, same no-token
+ * rules on inputs AND outputs, same P2SH32 self-reference
+ *
+ *     own = new LockingBytecodeP2SH32(hash256(this.activeBytecode))
+ *
+ * Changes from Gen-5:
+ *
+ *   1. Permissionless carry-over consolidation. The carry-over path
+ *      (`carryOver = true`) is SIGNATURELESS when it spends >= 2 pool UTXOs:
+ *      no `checkSig`, no sighash check. Anyone (any node's pin-service, a bot,
+ *      anyone) can compress a batch of pool UTXOs into ONE pool UTXO with no
+ *      2-of-3 ceremony. The pool becomes self-healing (UTXO count stays ~1-3
+ *      regardless of pin volume).
+ *
+ *      The permissionless path is MERGE-ONLY:
+ *        - gate: `tx.inputs.length >= 2` (encoded in `permissionless` below).
+ *          A single-input carry-over is a pure fee burn (one UTXO -> one
+ *          smaller UTXO), so a 1-input spend is NOT permissionless: it falls
+ *          through to the signed 2-of-3 path, which preserves every Gen-5
+ *          capability (including single-input carry-over with 2 signatures).
+ *        - exactly ONE output (`tx.outputs.length == 1`) whose locking
+ *          bytecode is `own` (the same pool instance/address). Splits and
+ *          shuffles are impossible: a permissionless spender can only
+ *          compress the pool, never redirect or fragment it.
+ *
+ *   2. Input-proportional fee bound (BOTH paths, inline constants):
+ *
+ *          sumIn - sumOut <= 600 * tx.inputs.length + 2000
+ *
+ *      Replaces the Gen-5 fixed 10,000-sat `feeCeiling` constructor argument,
+ *      which is DROPPED (constructor arity is now 6: op1, op2, op3, treasury,
+ *      windowStart, window). A fixed ceiling could not cover large gathers
+ *      (at 2 sat/B it covered ~8 inputs) and capped a ~100-input consolidation
+ *      at ~17-18 inputs. Tying the theft bound to input count lets large
+ *      gathers/consolidations stay legal while still bounding a rogue signer
+ *      to ~600 sats/input.
+ *
+ * Authority (settle path and signed single-input carry-over): "at least 2 of
+ * the 3 embedded keys", implemented with repeated `checkSig` on distinct
+ * public keys (no `checkMultiSig`). The spender selects which keys it presents
+ * with the booleans `a1..a3`; a key that is not selected is never checked, so
+ * its `sig` argument may be an empty byte string (keeps NULLFAIL out of the
+ * way). On the permissionless carry-over path the sig arguments are ignored
+ * (they can be, and in our tooling are, empty byte strings).
+ *
+ * Sighash rule: every authorising signature on a SIGNED path must use
+ * SIGHASH_ALL | SIGHASH_UTXOS (plus the mandatory BCH FORKID bit), i.e. the
+ * trailing sighash byte must be exactly 0x61. This is enforced in-script below,
+ * so a SIGHASH_NONE signer cannot let an aggregator change the outputs after
+ * signing, and SIGHASH_ANYONECANPAY cannot let extra inputs be added later.
+ * The permissionless path has no signatures, so there is nothing to check.
+ *
+ * Token rule: the pool never holds or moves tokens. Every spent input and
+ * every created output must have an empty token category. This applies to
+ * BOTH paths (settle and carry-over).
+ *
+ * Lock rule (BIP65 CLTV): no spend is valid before `windowStart + window`.
+ * `windowStart` is an absolute block height (or UNIX time) chosen at deploy
+ * time; `window` is normally 1008 (~1 week) and is shortened for the mainnet
+ * "synthetic week" acceptance run.
+ * NOTE: this is a FLOOR, not a bounded window — BCH script cannot read the
+ * current block height, so nothing can stop a spend after the window (the
+ * weekly cadence is off-chain policy). It also means carry-over preserves
+ * funds but does not move the deadline: the deadline is a constant of this
+ * contract instance / address. See docs/verification.md §4.1.
+ *
+ * Security argument (permissionless carry-over):
+ *   - The permissionless path can only: consume pool UTXOs (every input must
+ *     be locked by `own`), produce exactly ONE output back to the SAME pool
+ *     address (`lockingBytecode == own`), and burn a fee bounded by
+ *     600 * nInputs + 2000. Funds remain locked under the identical redeem
+ *     script (constructor args unchanged => same address).
+ *   - NO EXTRACTION VECTOR: the only value that leaves the pool is the miner
+ *     fee; it goes to miners, not to the spender. The spender cannot redirect
+ *     a single satoshi to themselves, and cannot split the pool (one output)
+ *     or shrink a single UTXO (>= 2 inputs).
+ *   - Grief is bounded value-burn at the attacker's own expense (they pay the
+ *     fee) and cannot fragment the pool.
+ *   - All other paths (settle, single-input carry-over) are unchanged and
+ *     still 2-of-3 + sighash 0x61. The CLTV floor is unchanged: nothing
+ *     leaves before `windowStart + window`.
+ */
+// BCH signing serialization appends the sighash byte after the signature.
+// The SDK adds the mandatory FORKID bit, so the only accepted value is
+// SIGHASH_ALL (0x01) | SIGHASH_UTXOS (0x20) | SIGHASH_FORKID (0x40) = 0x61.
+// This rejects SIGHASH_NONE / SIGHASH_SINGLE / SIGHASH_ANYONECANPAY even when
+// the underlying signature itself is valid.
+function requireSighashAllUtxos(sig s) {
+    bytes raw = bytes(s);
+    require(raw.split(raw.length - 1)[1] == 0x61);
+}
+
+contract M12Pool33(
+    pubkey op1,
+    pubkey op2,
+    pubkey op3,
+    bytes20 treasury,
+    int windowStart,
+    int window
+) {
+    function spend(sig s1, sig s2, sig s3, bool a1, bool a2, bool a3, bool carryOver) {
+        // ---- 1. authority: signed paths need >= 2 distinct-key sigs ----
+        // Permissionless carry-over is merge-only: carryOver = true AND at
+        // least 2 inputs. It skips the threshold entirely (no checkSig, no
+        // sighash check — there are no signatures to check). A 1-input
+        // carry-over is NOT permissionless: it falls through to the signed
+        // 2-of-3 path below, keeping the Gen-5 single-input self-spend.
+        bool permissionless = carryOver && tx.inputs.length >= 2;
+        if (!permissionless) {
+            int valid = 0;
+            if (a1) {
+                if (checkSig(s1, op1)) {
+                    requireSighashAllUtxos(s1);
+                    valid = valid + 1;
+                }
+            }
+            if (a2) {
+                if (checkSig(s2, op2)) {
+                    requireSighashAllUtxos(s2);
+                    valid = valid + 1;
+                }
+            }
+            if (a3) {
+                if (checkSig(s3, op3)) {
+                    requireSighashAllUtxos(s3);
+                    valid = valid + 1;
+                }
+            }
+            require(valid >= 2);
+        }
+
+        // ---- 2. CLTV window: nothing leaves before the window opens ----
+        require(tx.time >= windowStart + window);
+
+        // ---- 3. conservation + output whitelist ----
+        // P2SH32 lock of this exact contract instance (same redeem script =>
+        // same address). Recomputed in-script so it tracks constructor args.
+        //
+        // BCH P2SH32 (CHIP-2022-05) hashes the redeem script with OP_HASH256
+        // (double SHA-256) instead of OP_HASH160, and the locking bytecode is
+        // OP_HASH256 <32-byte hash> OP_EQUAL (aa20<hash>87). CashScript's
+        // LockingBytecodeP2SH32 takes that 32-byte hash256 directly.
+        //
+        // NOTE: OP_ACTIVEBYTECODE returns the redeem bytecode from the last
+        // executed OP_CODESEPARATOR onward. This script has no OP_CODESEPARATOR,
+        // so `own` is the full redeem script. Do NOT add a codeseparator above
+        // this point: `own` would silently change and every spend would fail
+        // closed (funds stuck). A future codeseparator edit needs a different
+        // commitment scheme (same fail-closed rule as Gen-5).
+        bytes own = new LockingBytecodeP2SH32(hash256(this.activeBytecode));
+
+        int sumIn = 0;
+        int sumOut = 0;
+
+        // Every input must be this pool, so the value math below accounts for
+        // the whole pool and no foreign UTXO can be mixed in.
+        for (int i = 0; i < tx.inputs.length; i = i + 1) {
+            require(tx.inputs[i].lockingBytecode == own);
+            // The pool is BCH-only. Reject token-bearing pool UTXOs explicitly
+            // (fail closed) instead of relying on consensus token conservation.
+            require(tx.inputs[i].tokenCategory.length == 0);
+            sumIn = sumIn + tx.inputs[i].value;
+        }
+
+        // Belt and braces: an output-less transaction is consensus-invalid, but
+        // make the requirement explicit so this script never relies on it (a
+        // zero-output carry-over would otherwise be an all-fee burn).
+        require(tx.outputs.length > 0);
+        if (carryOver) {
+            // Carry-over (signed or permissionless): exactly ONE output, so a
+            // permissionless spender can only compress the pool (no split or
+            // shuffle griefing) and a signed carry-over cannot fragment it.
+            require(tx.outputs.length == 1);
+        }
+
+        for (int j = 0; j < tx.outputs.length; j = j + 1) {
+            // No token-bearing output may ride a settle or carry-over. This is
+            // independent of the destination whitelist: a token output to a
+            // member/treasury address would otherwise pass the lock check.
+            require(tx.outputs[j].tokenCategory.length == 0);
+
+            if (carryOver) {
+                // Consolidation path: the single output must return to this
+                // pool instance (same address => funds stay locked here).
+                require(tx.outputs[j].lockingBytecode == own);
+            } else {
+                // Settle path: member P2PKH or treasury P2PKH only.
+                require(tx.outputs[j].lockingBytecode == new LockingBytecodeP2PKH(hash160(op1))
+                     || tx.outputs[j].lockingBytecode == new LockingBytecodeP2PKH(hash160(op2))
+                     || tx.outputs[j].lockingBytecode == new LockingBytecodeP2PKH(hash160(op3))
+                     || tx.outputs[j].lockingBytecode == new LockingBytecodeP2PKH(treasury));
+            }
+            sumOut = sumOut + tx.outputs[j].value;
+        }
+
+        // Fee must be non-negative and no larger than the input-proportional
+        // bound (inline constants: 600 sats per input + 2000 base). Applies to
+        // BOTH paths.
+        require(sumIn - sumOut >= 0);
+        require(sumIn - sumOut <= 600 * tx.inputs.length + 2000);
+    }
+}

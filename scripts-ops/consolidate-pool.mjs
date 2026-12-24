@@ -1,7 +1,13 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { binToHex, decodeCashAddress, hash160, hexToBin } from '@bitauth/libauth'
-import { GEN0_LOOP, GEN5_CONTRACT_TYPE, makeLoopConfig, p2pkhAddress } from '../src/loop/config.ts'
+import {
+  GEN0_LOOP,
+  GEN5_CONTRACT_TYPE,
+  GEN6_CONTRACT_TYPE,
+  makeLoopConfig,
+  p2pkhAddress,
+} from '../src/loop/config.ts'
 import { REAL_PUBKEYS } from '../src/lib/pool.ts'
 import { isEntrypoint } from '../src/loop/cli.ts'
 import {
@@ -17,7 +23,7 @@ import {
 } from '../src/loop/utxos.ts'
 
 // ---------------------------------------------------------------------------
-// M12Pool32 (P2SH32) carry-over consolidation builder (PARAMETERIZED)
+// M12Pool32 (Gen-5) / M12Pool33 (Gen-6) carry-over consolidation builder
 //
 // TRIGGER (docs/verification.md §4.2): run a carry-over consolidation whenever
 // the pool UTXOs cross 12 — do NOT wait until a settle is due. At 18+ inputs a
@@ -42,13 +48,24 @@ import {
 //     carryOver self-check
 //   - writes <out>/unsigned-tx.hex + consolidation.json
 //
+// --permissionless (M12Pool33 / Gen-6 ONLY):
+//   - no operator signatures are gathered: carryOver=true is signatureless on
+//     the merge-only path (nInputs >= 2)
+//   - nInputs >= 2 is enforced client-side (single-input carry-over stays on
+//     the signed 2-of-3 path)
+//   - fee = exact serialized size at 1 sat/B, asserted <= 600*nInputs + 2000
+//     (the in-script formula bound on both paths)
+//   - the written unsigned-tx.hex IS the FINAL transaction (no sign/combine
+//     step): the BCH 2026 VM is evaluated directly on it
+//
 // Usage:
 //   tsx scripts-ops/consolidate-pool.mjs --params <gen6-params.json> \
 //       --pool-address <cashaddr> --script-hash <64hex> \
-//       [--count 12] [--fee <sats>] [--utxos <file>] [--out <dir>] \
-//       [--window-open-height <n>] [--api <url>]
+//       [--count 12] [--fee <sats>] [--permissionless] [--utxos <file>] \
+//       [--out <dir>] [--window-open-height <n>] [--api <url>]
 //
-// NEVER broadcasts. Next: sign-gen5-pool.mjs (op1, op2) then combine-gen5-pool.mjs.
+// NEVER broadcasts. Non-permissionless: next sign-gen5-pool.mjs (op1, op2) then
+// combine-gen5-pool.mjs. Permissionless: the tx is final; broadcast it directly.
 // ---------------------------------------------------------------------------
 
 const USAGE = `usage: tsx scripts-ops/consolidate-pool.mjs [options]
@@ -63,7 +80,12 @@ Options:
   --count <k>                  number of pool UTXOs to consolidate, default ${DEFAULT_CONSOLIDATION_COUNT}
                                (selection rule: the k largest by value, ties by txid/vout)
   --fee <sats>                 explicit fee; default = estimated final tx size at 1 sat/B.
-                               Must be >= 1 sat/B and <= feeCeiling (10000).
+                               Must be >= 1 sat/B and <= the fee bound (Gen-5 fixed
+                               feeCeiling 10000; M12Pool33 formula 600*nInputs + 2000).
+  --permissionless             M12Pool33 (Gen-6) signatureless carry-over: no op sigs,
+                               carryOver=true, nInputs >= 2 enforced, fee = exact
+                               serialized size <= 600*nInputs + 2000. The output tx is
+                               FINAL (no sign/combine step).
   --utxos <file>               read a cached UTXO list (fulcrum JSON or our JSON list)
                                instead of fetching from fulcrum
   --out <dir>                  output directory, default out/consolidate
@@ -76,6 +98,8 @@ offline (including the BCH 2026 VM carryOver self-check). NOTHING IS BROADCAST.`
 
 const DEFAULT_OUT_DIR = resolve(process.cwd(), 'out/consolidate')
 const EXPECTED_TREASURY_HASH160 = GEN0_LOOP.treasuryHash160
+const PERMISSIONLESS_FEE_PER_INPUT = 600n
+const PERMISSIONLESS_FEE_BASE = 2000n
 
 function fail(message) {
   console.error(`\nERROR: ${message}\n\n${USAGE}\n`)
@@ -94,8 +118,8 @@ function parseArgs(argv) {
     const body = arg.slice(2)
     const eq = body.indexOf('=')
     const name = eq === -1 ? body : body.slice(0, eq)
-    if (name === 'help') {
-      flags.help = true
+    if (name === 'help' || name === 'permissionless') {
+      flags[name] = true
       continue
     }
     const value = eq === -1 ? argv[i + 1] : body.slice(eq + 1)
@@ -166,6 +190,7 @@ async function main() {
   if (typeof flags['pool-address'] !== 'string') fail('--pool-address <cashaddr> is required')
   if (typeof flags['script-hash'] !== 'string') fail('--script-hash <64hex> is required')
 
+  const permissionless = flags.permissionless === true
   const paramsConfig = parseParams(resolve(flags.params))
   const EXPECTED_POOL_ADDRESS = flags['pool-address']
   const EXPECTED_SCRIPT_HASH = flags['script-hash'].toLowerCase()
@@ -232,6 +257,15 @@ async function main() {
       `ties txid/vout); selected sumIn: ${sumUtxoValues(selected)} sats`,
   )
 
+  // Permissionless mode is M12Pool33 (Gen-6) only and merge-only: enforce the
+  // nInputs >= 2 gate client-side before any tx is composed.
+  if (permissionless && selected.length < 2) {
+    fail(
+      `--permissionless requires at least 2 pool inputs (merge-only), got ${selected.length}; ` +
+        'single-input carry-over needs 2-of-3 signatures (drop --permissionless)',
+    )
+  }
+
   // (c) Build config from params + the selected inputs, then hard-assert.
   const payoutTarget = (role, hash160Hex) => ({
     role,
@@ -239,8 +273,8 @@ async function main() {
     cashAddress: p2pkhAddress(hash160Hex),
   })
   const config = makeLoopConfig({
-    label: 'pool-consolidation',
-    contractType: GEN5_CONTRACT_TYPE,
+    label: permissionless ? 'pool-consolidation-permissionless' : 'pool-consolidation',
+    contractType: permissionless ? GEN6_CONTRACT_TYPE : GEN5_CONTRACT_TYPE,
     params: {
       op1: paramsConfig.op1,
       op2: paramsConfig.op2,
@@ -248,7 +282,8 @@ async function main() {
       treasury: paramsConfig.treasury,
       windowStart: paramsConfig.windowStart,
       window: paramsConfig.window,
-      feeCeiling: paramsConfig.feeCeiling,
+      // M12Pool33 has NO feeCeiling constructor arg; Gen-5 keeps it.
+      ...(permissionless ? {} : { feeCeiling: paramsConfig.feeCeiling }),
     },
     utxo: selected[0],
     utxos: selected,
@@ -269,7 +304,14 @@ async function main() {
       `ASSERTION FAILED: derived pool address ${config.poolAddress} != expected ${EXPECTED_POOL_ADDRESS}`,
     )
   }
-  if (config.contractType !== 'p2sh32') {
+  if (permissionless) {
+    if (config.contractType !== GEN6_CONTRACT_TYPE) {
+      throw new Error(
+        `ASSERTION FAILED: derived contractType ${config.contractType} != ${GEN6_CONTRACT_TYPE} ` +
+          '(M12Pool33 permissionless mode)',
+      )
+    }
+  } else if (config.contractType !== 'p2sh32') {
     throw new Error(`ASSERTION FAILED: derived contractType ${config.contractType} != p2sh32`)
   }
   if (config.lockingBytecodeHex !== `aa20${EXPECTED_SCRIPT_HASH}87`) {
@@ -290,17 +332,43 @@ async function main() {
   console.log('pool address:', config.poolAddress, '(P2SH32 mainnet)')
   console.log('scriptHash:', config.scriptHash, '(hash256)')
   console.log('windowOpenHeight:', config.windowOpenHeight, '(locktime = windowStart + window)')
-  console.log('feeCeiling:', config.feeCeilingSats, 'sats')
+  console.log('mode:', permissionless ? 'PERMISSIONLESS (M12Pool33, no signatures)' : 'signed (2-of-3)')
+  console.log(
+    permissionless
+      ? `fee bound: 600 * nInputs + 2000 (formula; ${config.feeCeilingSats} sats for ${config.utxos.length} inputs)`
+      : `feeCeiling: ${config.feeCeilingSats} sats`,
+  )
 
   // (d) Build, validate, fee-cap and VM self-check the carry-over tx.
-  const built = buildConsolidation(config, feeSats === undefined ? {} : { feeSats })
+  const built = buildConsolidation(config, {
+    ...(feeSats === undefined ? {} : { feeSats }),
+    ...(permissionless ? { permissionless: true } : {}),
+  })
+  // Client-side assertion of the fee bound (formula on Gen-6, ceiling on Gen-5).
+  const expectedBound = permissionless
+    ? PERMISSIONLESS_FEE_PER_INPUT * BigInt(built.inputCount) + PERMISSIONLESS_FEE_BASE
+    : config.feeCeilingSats
+  if (built.feeSats > expectedBound) {
+    throw new Error(
+      `ASSERTION FAILED: fee ${built.feeSats} sats exceeds the fee bound ${expectedBound} sats`,
+    )
+  }
+  if (permissionless && built.inputCount < 2) {
+    throw new Error(
+      `ASSERTION FAILED: permissionless carry-over has ${built.inputCount} input(s), need >= 2`,
+    )
+  }
   const output = built.validation.outputs[0]
   console.log('')
   console.log(
     `inputs: ${built.inputCount} | sumIn: ${built.sumInSats} sats | fee: ${built.feeSats} sats ` +
       `(${feeSats === undefined ? 'computed at 1 sat/B' : 'explicit --fee'})`,
   )
-  console.log(`estimated final tx size: ${built.estimatedFinalSizeBytes} bytes`)
+  console.log(
+    permissionless
+      ? `exact final tx size: ${built.estimatedFinalSizeBytes} bytes (signatureless)`
+      : `estimated final tx size: ${built.estimatedFinalSizeBytes} bytes`,
+  )
   console.log(
     `carryOver unlock selection: a1=${built.selection.a1} a2=${built.selection.a2} ` +
       `a3=${built.selection.a3} carryOver=${built.selection.carryOver}`,
@@ -310,18 +378,28 @@ async function main() {
       `lock ${output.lockingBytecodeHex.slice(0, 16)}…${output.lockingBytecodeHex.slice(-8)}`,
   )
   console.log(`conservation: sumOut ${built.sumOutSats} + fee ${built.feeSats} == sumIn ${built.sumInSats} PASS`)
-  console.log(`validateConsolidationTx: PASS`)
   console.log(
-    `VM verdict: ${built.vmSelfCheck} (BCH 2026 carryOver path self-check, throwaway-key twin; ` +
-      'unsigned tx)',
+    permissionless
+      ? 'validatePermissionlessConsolidationTx: PASS (no sigs, >= 2 inputs, one pool output, formula bound)'
+      : 'validateConsolidationTx: PASS',
+  )
+  console.log(
+    `VM verdict: ${built.vmSelfCheck} (` +
+      (permissionless
+        ? 'BCH 2026 VM evaluated directly on the signatureless final tx)'
+        : 'BCH 2026 carryOver path self-check, throwaway-key twin; unsigned tx)'),
   )
 
   const outDir = typeof flags.out === 'string' ? resolve(flags.out) : DEFAULT_OUT_DIR
   mkdirSync(outDir, { recursive: true })
   writeFileSync(`${outDir}/unsigned-tx.hex`, built.unsignedTxHex + '\n')
   const consolidationDoc = {
-    kind: 'm12-pool-consolidation',
+    kind: permissionless ? 'm12-pool-consolidation-permissionless' : 'm12-pool-consolidation',
     carryOver: true,
+    permissionless: built.permissionless,
+    signatureless: built.permissionless,
+    contract: permissionless ? 'M12Pool33' : 'M12Pool32',
+    contractType: config.contractType,
     network: 'mainnet',
     selection: built.selection,
     selectionRule: built.selectionRule,
@@ -336,11 +414,13 @@ async function main() {
       treasury: binToHex(config.params.treasury),
       windowStart: config.params.windowStart.toString(),
       window: config.params.window.toString(),
-      feeCeiling: config.params.feeCeiling.toString(),
+      ...(config.params.feeCeiling === undefined
+        ? {}
+        : { feeCeiling: config.params.feeCeiling.toString() }),
     },
     locktime: built.locktime,
     sequence: built.sequence,
-    sighashType: built.sighashType,
+    sighashType: built.permissionless ? 'none (signatureless)' : built.sighashType,
     inputCount: built.inputCount,
     inputs: config.utxos.map((utxo) => ({
       txid: utxo.txid,
@@ -349,6 +429,9 @@ async function main() {
     })),
     sumInSats: built.sumInSats.toString(),
     feeSats: built.feeSats.toString(),
+    feeBoundSats: built.feeBoundSats.toString(),
+    ...(permissionless ? { feeBoundFormula: '600 * nInputs + 2000' } : {}),
+    finalTx: built.permissionless,
     estimatedFinalSizeBytes: built.estimatedFinalSizeBytes,
     output: {
       index: 0,
@@ -364,11 +447,21 @@ async function main() {
 
   console.log('')
   console.log('WRITTEN:', `${outDir}/unsigned-tx.hex + ${outDir}/consolidation.json`)
-  console.log('NOT BROADCAST. Next: each operator signs every input with scripts-ops/sign-gen5-pool.mjs')
+  if (permissionless) {
+    console.log(
+      'NOT BROADCAST. This tx is FINAL (signatureless permissionless carry-over): ' +
+        'no op signatures or combine step are needed.',
+    )
+  } else {
+    console.log(
+      'NOT BROADCAST. Next: each operator signs every input with scripts-ops/sign-gen5-pool.mjs',
+    )
+  }
   console.log(
-    `SUMMARY: carryOver consolidation built (scriptHash ${config.scriptHash}, ` +
+    `SUMMARY: ${permissionless ? 'PERMISSIONLESS ' : ''}carryOver consolidation built ` +
+      `(contract ${permissionless ? 'M12Pool33' : 'M12Pool32'}, scriptHash ${config.scriptHash}, ` +
       `inputs ${built.inputCount}, tx size ${built.estimatedFinalSizeBytes} B, ` +
-      `fee ${built.feeSats} sats <= ceiling ${config.feeCeilingSats}, ` +
+      `fee ${built.feeSats} sats <= bound ${built.feeBoundSats}, ` +
       `VM ${built.vmSelfCheck}) — NOT BROADCAST`,
   )
 }
