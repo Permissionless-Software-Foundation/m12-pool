@@ -22,13 +22,17 @@ import {
   hexToBin,
 } from '@bitauth/libauth';
 import {
+  ARTIFACT33_PATH,
   ARTIFACT32_PATH,
   ARTIFACT_PATH,
   REAL_PUBKEYS,
   addressInfo,
   addressInfo32,
+  addressInfo33,
   instantiatePool,
   instantiatePool32,
+  instantiatePool33,
+  isGen6Type,
   offlineProvider,
   validateDeployParams,
   windowOpenHeight,
@@ -43,6 +47,38 @@ import {
  * pin-service pool-registry adapter). Gen-0..4 legacy configs stay P2SH20.
  */
 export const GEN5_CONTRACT_TYPE: ContractType = 'p2sh32';
+
+/**
+ * Gen-6 (M12Pool33) contract type. Opt in EXPLICITLY via
+ * `makeLoopConfig({ contractType: GEN6_CONTRACT_TYPE })`: P2SH32 like Gen-5
+ * (lesson from Gen-5: the default was P2SH20), permissionless carry-over,
+ * input-proportional fee bound `600 * nInputs + 2000` (no feeCeiling arg).
+ */
+export const GEN6_CONTRACT_TYPE: ContractType = 'p2sh32-gen6';
+
+/** In-script fee bound for M12Pool33 (both paths): 600 sats/input + 2000. */
+export const GEN6_FEE_PER_INPUT_SATS = 600n;
+export const GEN6_FEE_BASE_SATS = 2_000n;
+
+/** `fee <= 600 * nInputs + 2000` (the M12Pool33 in-script bound). */
+export function gen6FeeBound(inputCount: number | bigint): bigint {
+  return GEN6_FEE_PER_INPUT_SATS * BigInt(inputCount) + GEN6_FEE_BASE_SATS;
+}
+
+/** True when `config` is a Gen-6 M12Pool33 instance. */
+export function isGen6Config(config: Pick<LoopConfig, 'contractType'>): boolean {
+  return isGen6Type(config.contractType);
+}
+
+/**
+ * The fee ceiling that actually applies to a tx with `inputCount` pool inputs:
+ *  - Gen-0..5: the fixed constructor feeCeiling.
+ *  - Gen-6 M12Pool33: the input-proportional formula `600 * nInputs + 2000`.
+ */
+export function maxFeeSats(config: LoopConfig, inputCount: number): bigint {
+  if (isGen6Config(config)) return gen6FeeBound(inputCount);
+  return config.feeCeilingSats;
+}
 
 /** Payout legs the loop harness can pay. `op3` (Chris) is standby for Gen-0. */
 export type PayoutLeg = 'sam' | 'devops' | 'treasury';
@@ -69,7 +105,11 @@ export interface LoopConfig {
   label: string;
   /** Constructor params of the deployed contract instance. */
   params: PoolParams;
-  /** Pool locking-script type: 'p2sh20' (Gen-0..4) or 'p2sh32' (Gen-5). */
+  /**
+   * Pool contract/locking type: 'p2sh20' (Gen-0..4), 'p2sh32' (Gen-5
+   * M12Pool32) or 'p2sh32-gen6' (Gen-6 M12Pool33, P2SH32 + permissionless
+   * carry-over).
+   */
   contractType: ContractType;
   /** Optimised redeem script (hex) of this exact instance. */
   redeemScriptHex: string;
@@ -92,7 +132,12 @@ export interface LoopConfig {
   payout: Record<PayoutLeg, LoopPayoutTarget>;
   /** Absolute CLTV height: no spend before this block. */
   windowOpenHeight: bigint;
-  /** Sats the spend may burn (constructor arg). */
+  /**
+   * Sats the spend may burn. Gen-0..5: the fixed constructor feeCeiling.
+   * Gen-6 M12Pool33: the input-proportional formula bound for the configured
+   * input set (`600 * n + 2000`); tx validation uses {@link maxFeeSats} with
+   * the transaction's own input count.
+   */
   feeCeilingSats: bigint;
   /** Operators who participate in the loop round (2-op or 3-op). */
   operators: readonly LoopOperator[];
@@ -110,7 +155,11 @@ export interface LoopConfigInput {
   utxos?: readonly LoopUtxo[];
   payout: Record<PayoutLeg, LoopPayoutTarget>;
   operators?: readonly LoopOperator[];
-  /** Pool locking-script type. Defaults to 'p2sh20' (legacy Gen-0..4). */
+  /**
+   * Pool contract type. Defaults to 'p2sh20' (legacy Gen-0..4); Gen-5 callers
+   * pass GEN5_CONTRACT_TYPE ('p2sh32'); Gen-6 (M12Pool33) callers pass
+   * GEN6_CONTRACT_TYPE ('p2sh32-gen6') explicitly.
+   */
   contractType?: ContractType;
   artifact?: Artifact;
 }
@@ -176,6 +225,14 @@ export function loadArtifact32(): Artifact {
   return cachedArtifact32;
 }
 
+let cachedArtifact33: Artifact | undefined;
+
+/** Committed Gen-6 P2SH32 artifact (M12Pool33.cash, permissionless carry-over). */
+export function loadArtifact33(): Artifact {
+  cachedArtifact33 ??= JSON.parse(readFileSync(fileURLToPath(ARTIFACT33_PATH), 'utf8')) as Artifact;
+  return cachedArtifact33;
+}
+
 export function hash160ToP2pkhLock(hash160Hex: string): Uint8Array {
   return Uint8Array.from([0x76, 0xa9, 0x14, ...hexToBin(hash160Hex), 0x88, 0xac]);
 }
@@ -202,6 +259,13 @@ function deriveParams(): PoolParams {
   };
 }
 
+function requireFeeCeiling(params: PoolParams): bigint {
+  if (params.feeCeiling === undefined) {
+    throw new Error('Gen-0..5 pool params require feeCeiling');
+  }
+  return params.feeCeiling;
+}
+
 /**
  * Build an immutable loop config from explicit params and payout targets.
  * Payout hash160s are checked against the contract's whitelist (hash160(op1),
@@ -210,10 +274,13 @@ function deriveParams(): PoolParams {
 export function makeLoopConfig(input: LoopConfigInput): LoopConfig {
   const { params } = input;
   const contractType: ContractType = input.contractType ?? 'p2sh20';
+  const gen6 = isGen6Type(contractType);
   const artifact =
-    input.artifact ?? (contractType === 'p2sh32' ? loadArtifact32() : loadArtifact());
-  const info =
-    contractType === 'p2sh32'
+    input.artifact ??
+    (gen6 ? loadArtifact33() : contractType === 'p2sh32' ? loadArtifact32() : loadArtifact());
+  const info = gen6
+    ? addressInfo33(artifact, params, offlineProvider())
+    : contractType === 'p2sh32'
       ? addressInfo32(artifact, params, offlineProvider())
       : addressInfo(artifact, params, offlineProvider());
   const expected: Record<PayoutLeg, string> = {
@@ -264,8 +331,9 @@ export function makeLoopConfig(input: LoopConfigInput): LoopConfig {
   }
 
   // Cross-check the CashScript instance's own locking bytecode (network-independent).
-  const instanceLock =
-    contractType === 'p2sh32'
+  const instanceLock = gen6
+    ? instantiatePool33(artifact, params, offlineProvider()).lockingBytecode
+    : contractType === 'p2sh32'
       ? instantiatePool32(artifact, params, offlineProvider()).lockingBytecode
       : instantiatePool(artifact, params, offlineProvider()).lockingBytecode;
   if (instanceLock !== info.lockingBytecodeHex) {
@@ -288,7 +356,11 @@ export function makeLoopConfig(input: LoopConfigInput): LoopConfig {
       treasury: { ...input.payout.treasury },
     },
     windowOpenHeight: windowOpenHeight(params),
-    feeCeilingSats: params.feeCeiling,
+    // Gen-6 has no feeCeiling constructor arg: report the formula bound for
+    // the configured input set (validation still uses the tx input count).
+    feeCeilingSats: gen6
+      ? gen6FeeBound(utxos.length)
+      : requireFeeCeiling(params),
     operators: input.operators ?? ['op1', 'op2'],
   };
 }
@@ -347,7 +419,7 @@ export function loadGen0Config(): LoopConfig {
     treasury: binToHex(params.treasury),
     windowStart: params.windowStart.toString(),
     window: params.window.toString(),
-    feeCeiling: params.feeCeiling.toString(),
+    feeCeiling: requireFeeCeiling(params).toString(),
   };
   for (const [key, value] of Object.entries(expected)) {
     const recorded = (instance.params as Record<string, string>)[key];

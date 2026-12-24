@@ -18,12 +18,19 @@ import {
   NON_FINAL_SEQUENCE,
   SIGHASH_ALL_UTXOS_FORKID,
   composeConsolidationTx,
+  composePermissionlessConsolidationTx,
   estimateFinalTxSize,
+  evaluateConsolidationVm,
+  decodeSettlementTx,
+  exactTxSizeBytes,
   simulateCarryOverVm,
   validateConsolidationTx,
+  validatePermissionlessConsolidationTx,
   type ConsolidationValidation,
 } from './tx.js';
 import {
+  isGen6Config,
+  maxFeeSats,
   poolInputValueSatoshis,
   poolUtxos,
   type LoopConfig,
@@ -78,9 +85,17 @@ export interface BuildConsolidationOptions {
   /**
    * Explicit fee in sats. When omitted the fee is the estimated final tx size
    * at 1 sat/B (minimum relay rate). Either way it must clear the 1 sat/B
-   * minimum and must not exceed the contract fee ceiling.
+   * minimum and must not exceed the applicable fee bound (Gen-0..5 fixed
+   * feeCeiling; Gen-6 M12Pool33 formula 600 * nInputs + 2000).
    */
   feeSats?: bigint;
+  /**
+   * Build the SIGNATURELESS permissionless carry-over variant (M12Pool33 /
+   * Gen-6 only): no op signatures, carryOver=true, client-side nInputs >= 2
+   * gate, fee = exact serialized size by default, fee <= 600*n + 2000. The
+   * composed tx is FINAL (no sign/combine step).
+   */
+  permissionless?: boolean;
 }
 
 export interface ConsolidationBuildResult {
@@ -98,6 +113,10 @@ export interface ConsolidationBuildResult {
   locktime: number;
   sequence: number;
   sighashType: string;
+  /** True for the signatureless permissionless carry-over (M12Pool33). */
+  permissionless: boolean;
+  /** Fee bound that applied to this tx: fixed ceiling or 600*n + 2000. */
+  feeBoundSats: bigint;
 }
 
 /**
@@ -118,7 +137,29 @@ export function buildConsolidation(
   const utxos = poolUtxos(config);
   if (utxos.length === 0) throw new Error('a consolidation needs at least one pool input');
   const sumInSats = poolInputValueSatoshis(config);
-
+  const permissionless = options.permissionless === true;
+  const gen6 = isGen6Config(config);
+  if (permissionless) {
+    if (!gen6) {
+      throw new Error(
+        'permissionless carry-over requires an M12Pool33 (Gen-6) config ' +
+          `(expected 'p2sh32-gen6'), got ${config.contractType}`,
+      );
+    }
+    if (utxos.length < 2) {
+      throw new Error(
+        `permissionless carry-over requires >= 2 pool inputs (merge-only gate), ` +
+          `got ${utxos.length}; a single-input carry-over needs 2-of-3 signatures`,
+      );
+    }
+  }
+  const feeBoundSats = maxFeeSats(config, utxos.length);
+  const boundNoun = gen6 ? 'fee bound' : 'fee ceiling';
+  const boundDetail = gen6 ? `(600 * ${utxos.length} + 2000)` : '';
+  const compose = (fee: bigint): string =>
+    permissionless
+      ? composePermissionlessConsolidationTx(config, fee)
+      : composeConsolidationTx(config, fee);
   let feeSats: bigint;
   let unsignedTxHex: string;
   let estimatedFinalSizeBytes: number;
@@ -128,16 +169,14 @@ export function buildConsolidation(
     if (feeSats <= 0n) {
       throw new Error(`consolidation fee must be positive, got ${feeSats} sats`);
     }
-    unsignedTxHex = composeConsolidationTx(config, feeSats);
-    estimatedFinalSizeBytes = estimateFinalTxSize(
-      config,
-      unsignedTxHex,
-      CARRY_OVER_SELECTION,
-    );
-    if (feeSats > config.feeCeilingSats) {
+    unsignedTxHex = compose(feeSats);
+    estimatedFinalSizeBytes = permissionless
+      ? exactTxSizeBytes(unsignedTxHex)
+      : estimateFinalTxSize(config, unsignedTxHex, CARRY_OVER_SELECTION);
+    if (feeSats > feeBoundSats) {
       throw new Error(
-        `consolidation fee ${feeSats} sats exceeds the contract fee ceiling ` +
-          `${config.feeCeilingSats} sats; consolidate fewer inputs`,
+        `consolidation fee ${feeSats} sats exceeds the contract ${boundNoun} ` +
+          `${feeBoundSats} sats${boundDetail ? ` ${boundDetail}` : ''}; consolidate fewer inputs`,
       );
     }
     if (feeSats < BigInt(estimatedFinalSizeBytes)) {
@@ -150,30 +189,28 @@ export function buildConsolidation(
   } else {
     // Default: fee = estimated final tx size at 1 sat/B. Iterate because the
     // output value varint can change the size by a byte or two once the fee is
-    // deducted; converge on the exact size.
+    // deducted; converge on the exact size. For the permissionless path the
+    // unsigned tx IS the final tx (no signature placeholders to expand), so
+    // the fee is its exact serialized byte size.
     feeSats = 0n;
-    unsignedTxHex = composeConsolidationTx(config, feeSats);
-    estimatedFinalSizeBytes = estimateFinalTxSize(
-      config,
-      unsignedTxHex,
-      CARRY_OVER_SELECTION,
-    );
+    unsignedTxHex = compose(feeSats);
+    estimatedFinalSizeBytes = permissionless
+      ? exactTxSizeBytes(unsignedTxHex)
+      : estimateFinalTxSize(config, unsignedTxHex, CARRY_OVER_SELECTION);
     for (let i = 0; i < 4; i += 1) {
       const nextFee = BigInt(estimatedFinalSizeBytes);
       if (nextFee === feeSats) break;
       feeSats = nextFee;
-      unsignedTxHex = composeConsolidationTx(config, feeSats);
-      estimatedFinalSizeBytes = estimateFinalTxSize(
-        config,
-        unsignedTxHex,
-        CARRY_OVER_SELECTION,
-      );
+      unsignedTxHex = compose(feeSats);
+      estimatedFinalSizeBytes = permissionless
+        ? exactTxSizeBytes(unsignedTxHex)
+        : estimateFinalTxSize(config, unsignedTxHex, CARRY_OVER_SELECTION);
     }
-    if (feeSats > config.feeCeilingSats) {
+    if (feeSats > feeBoundSats) {
       throw new Error(
         `refusing consolidation: ${utxos.length} pool inputs need ${estimatedFinalSizeBytes} ` +
-          `bytes = ${feeSats} sats at 1 sat/B, which exceeds the contract fee ceiling ` +
-          `${config.feeCeilingSats} sats; consolidate fewer inputs`,
+          `bytes = ${feeSats} sats at 1 sat/B, which exceeds the contract ${boundNoun} ` +
+          `${feeBoundSats} sats${boundDetail ? ` ${boundDetail}` : ''}; consolidate fewer inputs`,
       );
     }
     if (feeSats < BigInt(estimatedFinalSizeBytes)) {
@@ -191,7 +228,9 @@ export function buildConsolidation(
     );
   }
 
-  const validation = validateConsolidationTx(unsignedTxHex, config, feeSats);
+  const validation = permissionless
+    ? validatePermissionlessConsolidationTx(unsignedTxHex, config, feeSats)
+    : validateConsolidationTx(unsignedTxHex, config, feeSats);
   if (validation.sumOutSats + validation.feeSats !== validation.sumInSats) {
     throw new Error(
       `conservation check failed: sumOut ${validation.sumOutSats} + fee ${validation.feeSats} ` +
@@ -202,7 +241,12 @@ export function buildConsolidation(
     throw new Error('consolidation output is not locked by the same pool locking bytecode');
   }
 
-  const vmError = simulateCarryOverVm(config, unsignedTxHex);
+  // VM self-check: the permissionless tx is complete as-is (no signatures), so
+  // evaluate it directly against the real contract. The signed path cannot
+  // carry op1/op2 keys in the builder, so it uses the throwaway-key twin.
+  const vmError = permissionless
+    ? evaluateConsolidationVm(decodeSettlementTx(unsignedTxHex), config)
+    : simulateCarryOverVm(config, unsignedTxHex);
   if (vmError) {
     throw new Error(`carryOver VM self-check failed: ${vmError}`);
   }
@@ -221,5 +265,7 @@ export function buildConsolidation(
     locktime: Number(config.windowOpenHeight),
     sequence: NON_FINAL_SEQUENCE,
     sighashType: `0x${SIGHASH_ALL_UTXOS_FORKID.toString(16)}`,
+    permissionless,
+    feeBoundSats,
   };
 }

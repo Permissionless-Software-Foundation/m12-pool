@@ -30,7 +30,20 @@ import {
   planToJson,
   type PayoutPlan,
 } from './aggregate.js';
-import { GEN0_LOOP, loadGen0Config, poolInputValueSatoshis, poolUtxos, type LoopConfig } from './config.js';
+import {
+  GEN0_LOOP,
+  isGen6Config,
+  loadGen0Config,
+  maxFeeSats,
+  poolInputValueSatoshis,
+  poolUtxos,
+  type LoopConfig,
+} from './config.js';
+import {
+  buildConsolidation,
+  type BuildConsolidationOptions,
+  type ConsolidationBuildResult,
+} from './consolidate.js';
 import {
   NON_FINAL_SEQUENCE,
   SIGHASH_ALL_UTXOS_FORKID,
@@ -61,9 +74,13 @@ export function buildSettlement(config: LoopConfig, plan: PayoutPlan): BuildResu
       `plan pool value ${plan.poolValueSats} != pool UTXO value ${sumInSats}`,
     );
   }
-  if (plan.feeSats > config.feeCeilingSats) {
+  const feeBound = maxFeeSats(config, poolUtxos(config).length);
+  if (plan.feeSats > feeBound) {
     throw new Error(
-      `plan fee ${plan.feeSats} exceeds the contract fee ceiling ${config.feeCeilingSats}`,
+      isGen6Config(config)
+        ? `plan fee ${plan.feeSats} exceeds the contract fee bound ${feeBound} ` +
+            `(600 * ${poolUtxos(config).length} + 2000)`
+        : `plan fee ${plan.feeSats} exceeds the contract fee ceiling ${feeBound}`,
     );
   }
   const outputs = planOutputs(config, plan);
@@ -122,6 +139,21 @@ export function buildSettlement(config: LoopConfig, plan: PayoutPlan): BuildResu
   };
 }
 
+
+/**
+ * Build the SIGNATURELESS permissionless carry-over consolidation (M12Pool33 /
+ * Gen-6 only): no op signatures, carryOver=true, nInputs >= 2 gate, fee =
+ * exact serialized size by default (<= 600*n + 2000). Thin wrapper over
+ * buildConsolidation({ permissionless: true }) so the carry-over builder has
+ * the same entry point here as the settle builder. The settle path above is
+ * untouched.
+ */
+export function buildPermissionlessCarryOver(
+  config: LoopConfig,
+  options: Omit<BuildConsolidationOptions, 'permissionless'> = {},
+): ConsolidationBuildResult {
+  return buildConsolidation(config, { ...options, permissionless: true });
+}
 
 const USAGE = `
 M12 loop — build the unsigned settlement + payout plan

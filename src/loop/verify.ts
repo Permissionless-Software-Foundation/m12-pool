@@ -27,9 +27,16 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { binToHex } from '@bitauth/libauth';
 import { fail, isEntrypoint, parseCli } from './cli.js';
-import { loadGen0Config, operatorPayoutTarget, type LoopConfig } from './config.js';
+import { loadGen0Config, maxFeeSats, operatorPayoutTarget, type LoopConfig } from './config.js';
 import { planFromJson, type PayoutPlan } from './aggregate.js';
-import { decodeSettlementTx, planOutputs, summarizeOutputs, type OutputSummary } from './tx.js';
+import {
+  decodeSettlementTx,
+  evaluateConsolidationVm,
+  planOutputs,
+  summarizeOutputs,
+  validatePermissionlessConsolidationTx,
+  type OutputSummary,
+} from './tx.js';
 
 export const DEFAULT_API_BASE = 'https://bch.fullstack.cash/v6/full-node';
 export const DEFAULT_PLAN_PATH = 'out/loop/plan.json';
@@ -148,6 +155,58 @@ export function compareOutputsToPlan(
   }
 
   return { ok: errors.length === 0, errors, feeSats, sumOutSats, outputs };
+}
+
+export interface PermissionlessCarryOverVerification {
+  ok: true;
+  /** True == signatureless permissionless carry-over (M12Pool33). */
+  permissionless: true;
+  txHex: string;
+  inputCount: number;
+  sumInSats: bigint;
+  sumOutSats: bigint;
+  feeSats: bigint;
+  /** In-script formula bound that applied: 600 * nInputs + 2000. */
+  feeBoundSats: bigint;
+  outputs: OutputSummary[];
+  poolAddress: string;
+  /** undefined == BCH 2026 VM ACCEPT on the real M12Pool33 instance. */
+  vmVerdict: 'ACCEPT';
+}
+
+/**
+ * Verify a PERMISSIONLESS carry-over transaction (M12Pool33 / Gen-6) offline:
+ * no signatures in any unlock script, >= 2 pool inputs (merge-only), exactly
+ * ONE output back to the same P2SH32 pool locking bytecode, no tokens, CLTV
+ * floor locktime, conservation and the formula bound fee <= 600*n + 2000.
+ * Also evaluates the transaction with the BCH 2026 VM (the permissionless
+ * path has no signatures, so the real tx can be evaluated directly).
+ *
+ * Throws on any violation; returns the verified summary on success.
+ */
+export function verifyPermissionlessCarryOverTx(
+  txHex: string,
+  config: LoopConfig,
+  expectedFeeSats?: bigint,
+): PermissionlessCarryOverVerification {
+  const validation = validatePermissionlessConsolidationTx(txHex, config, expectedFeeSats);
+  const vmError = evaluateConsolidationVm(validation.tx, config);
+  if (vmError) {
+    throw new Error(`permissionless carry-over fails BCH 2026 VM evaluation: ${vmError}`);
+  }
+  return {
+    ok: true,
+    permissionless: true,
+    txHex: txHex.trim().replace(/^0x/i, ''),
+    inputCount: validation.tx.inputs.length,
+    sumInSats: validation.sumInSats,
+    sumOutSats: validation.sumOutSats,
+    feeSats: validation.feeSats,
+    feeBoundSats: validation.feeBoundSats,
+    outputs: validation.outputs,
+    poolAddress: config.poolAddress,
+    vmVerdict: 'ACCEPT',
+  };
 }
 
 export interface ConfirmationInfo {
@@ -332,7 +391,9 @@ export async function runVerifyCliAsync(argv: string[]): Promise<void> {
   console.log('');
   if (result.comparison) {
     console.log(`sum outputs   ${result.comparison.sumOutSats} sats`);
-    console.log(`fee           ${result.comparison.feeSats} sats (ceiling ${config.feeCeilingSats})`);
+    console.log(
+      `fee           ${result.comparison.feeSats} sats (ceiling ${maxFeeSats(config, tx.inputs.length)})`,
+    );
     if (result.comparison.ok) {
       console.log('PLAN MATCH    yes — every payout, address and the fee match the plan');
     } else {

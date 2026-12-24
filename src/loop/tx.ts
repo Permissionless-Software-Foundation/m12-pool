@@ -32,8 +32,11 @@ import {
   type TransactionCommon,
 } from '@bitauth/libauth';
 import {
+  gen6FeeBound,
   hash160ToP2pkhLock,
+  isGen6Config,
   makeLoopConfig,
+  maxFeeSats,
   operatorPayoutTarget,
   p2pkhAddress,
   poolInputValueSatoshis,
@@ -242,6 +245,42 @@ export function composeConsolidationTx(
   return binToHex(encodeTransaction(transaction));
 }
 
+/**
+ * Compose a PERMISSIONLESS carry-over consolidation tx (M12Pool33 / Gen-6
+ * only): same layout as composeConsolidationTx — every configured pool UTXO in
+ * ONE tx, carryOver=true selection, ONE output back to the same pool locking
+ * bytecode, locktime = CLTV floor, non-final sequences — but the unlocking
+ * scripts carry NO signatures (empty signature pushes). The resulting tx IS
+ * the final transaction: no sign/combine step is needed on the permissionless
+ * path.
+ *
+ * Enforces the merge-only client-side gate: at least 2 pool inputs.
+ */
+export function composePermissionlessConsolidationTx(
+  config: LoopConfig,
+  feeSats: bigint,
+  overrides: ConsolidationComposeOverrides = {},
+): string {
+  if (!isGen6Config(config)) {
+    throw new Error('permissionless carry-over requires an M12Pool33 (Gen-6) config');
+  }
+  const inputs = poolUtxos(config);
+  if (inputs.length < 2) {
+    throw new Error(
+      `permissionless carry-over requires >= 2 pool inputs (merge-only), got ${inputs.length}`,
+    );
+  }
+  return composeConsolidationTx(config, feeSats, overrides);
+}
+
+/**
+ * Exact serialized byte size of a transaction already in its FINAL form
+ * (e.g. a permissionless carry-over, which has no signatures to fill in).
+ */
+export function exactTxSizeBytes(txHex: string): number {
+  return encodeTransaction(decodeSettlementTx(txHex)).length;
+}
+
 export function decodeSettlementTx(txHex: string): TransactionCommon {
   const clean = txHex.trim().replace(/^0x/i, '');
   if (!/^[0-9a-fA-F]+$/.test(clean) || clean.length % 2 !== 0) {
@@ -440,9 +479,13 @@ export function validateSettlementTx(
   if (feeSats < 0n) {
     throw new Error(`outputs (${sumOutSats}) exceed the pool input (${sumInSats})`);
   }
-  if (feeSats > config.feeCeilingSats) {
+  const feeBound = maxFeeSats(config, tx.inputs.length);
+  if (feeSats > feeBound) {
     throw new Error(
-      `fee ${feeSats} sats exceeds the contract fee ceiling ${config.feeCeilingSats}`,
+      isGen6Config(config)
+        ? `fee ${feeSats} sats exceeds the contract fee bound ${feeBound} sats ` +
+            `(600 * ${tx.inputs.length} + 2000)`
+        : `fee ${feeSats} sats exceeds the contract fee ceiling ${feeBound}`,
     );
   }
 
@@ -600,10 +643,14 @@ export function validateConsolidationTx(
   if (feeSats < 0n) {
     throw new Error(`consolidation output (${sumOutSats}) exceeds the pool inputs (${sumInSats})`);
   }
-  if (feeSats > config.feeCeilingSats) {
+  const consolidationFeeBound = maxFeeSats(config, tx.inputs.length);
+  if (feeSats > consolidationFeeBound) {
     throw new Error(
-      `consolidation fee ${feeSats} sats exceeds the contract fee ceiling ` +
-        `${config.feeCeilingSats} sats`,
+      isGen6Config(config)
+        ? `consolidation fee ${feeSats} sats exceeds the contract fee bound ` +
+            `${consolidationFeeBound} sats (600 * ${tx.inputs.length} + 2000)`
+        : `consolidation fee ${feeSats} sats exceeds the contract fee ceiling ` +
+            `${consolidationFeeBound} sats`,
     );
   }
   if (expectedFeeSats !== undefined && feeSats !== expectedFeeSats) {
@@ -616,6 +663,149 @@ export function validateConsolidationTx(
     feeSats,
     outputs,
     selection: CARRY_OVER_SELECTION,
+  };
+}
+
+export interface PermissionlessConsolidationValidation extends ConsolidationValidation {
+  /** Always true: no signatures, merge-only (>= 2 inputs), one pool output. */
+  permissionless: true;
+  /** In-script fee bound for this input count: 600 * nInputs + 2000. */
+  feeBoundSats: bigint;
+}
+
+/**
+ * Validate a PERMISSIONLESS carry-over consolidation transaction (M12Pool33 /
+ * Gen-6 only) offline. This is the strict verifier for the signatureless
+ * merge-only path:
+ *
+ *  - config must be Gen-6 M12Pool33 ('p2sh32-gen6')
+ *  - inputs are exactly the configured pool UTXOs, no duplicates / foreign
+ *    inputs, at least TWO inputs (merge-only gate; a 1-input carry-over is a
+ *    signed 2-of-3 spend, not permissionless)
+ *  - every input unlocking script carries NO signatures and the carryOver
+ *    selection (a1=true, a2=true, a3=false, carryOver=true): exact placeholder
+ *    scriptSig = bool prefix + three OP_0 pushes + pool redeem script
+ *  - locktime == window open height, non-final sequence on every input
+ *  - exactly ONE output, no token, locking bytecode == the pool's own
+ *    P2SH32 locking bytecode
+ *  - 0 <= sumIn - sumOut <= 600 * nInputs + 2000 (formula bound)
+ *  - when `expectedFeeSats` is given: fee matches exactly
+ *
+ * Throws on any violation.
+ */
+export function validatePermissionlessConsolidationTx(
+  txHex: string,
+  config: LoopConfig,
+  expectedFeeSats?: bigint,
+): PermissionlessConsolidationValidation {
+  if (!isGen6Config(config)) {
+    throw new Error(
+      'permissionless carry-over validation requires an M12Pool33 (Gen-6) config',
+    );
+  }
+  const tx = decodeSettlementTx(txHex);
+  const expectedUtxos = poolUtxos(config);
+  if (tx.inputs.length !== expectedUtxos.length) {
+    throw new Error(
+      `permissionless carry-over must have exactly ${expectedUtxos.length} inputs ` +
+        `(the selected pool UTXOs), got ${tx.inputs.length}`,
+    );
+  }
+  if (tx.inputs.length < 2) {
+    throw new Error(
+      `permissionless carry-over requires >= 2 pool inputs (merge-only), got ${tx.inputs.length}; ` +
+        'a single-input carry-over needs 2-of-3 signatures',
+    );
+  }
+  if (tx.locktime !== Number(config.windowOpenHeight)) {
+    throw new Error(
+      `permissionless carry-over locktime is ${tx.locktime}, expected ${config.windowOpenHeight} ` +
+        '(windowStart + window)',
+    );
+  }
+  const expectedUnlock = binToHex(placeholderUnlockScript(config, CARRY_OVER_SELECTION));
+  const usedOutpoints = new Set<string>();
+  let sumInSats = 0n;
+  for (let i = 0; i < tx.inputs.length; i += 1) {
+    const input = tx.inputs[i]!;
+    const outpointTxid = binToHex(input.outpointTransactionHash);
+    const outpoint = `${outpointTxid}:${input.outpointIndex}`;
+    const matched = expectedUtxos.find(
+      (utxo) => utxo.txid === outpointTxid && utxo.vout === input.outpointIndex,
+    );
+    if (!matched) {
+      throw new Error(
+        `permissionless carry-over input ${i} is ${outpoint}, not a selected pool UTXO ` +
+          `(expected ${expectedUtxos.map((utxo) => `${utxo.txid}:${utxo.vout}`).join(', ')})`,
+      );
+    }
+    if (usedOutpoints.has(outpoint)) {
+      throw new Error(`permissionless carry-over spends pool UTXO ${outpoint} more than once`);
+    }
+    usedOutpoints.add(outpoint);
+    if (input.sequenceNumber !== NON_FINAL_SEQUENCE) {
+      throw new Error(
+        `permissionless carry-over input ${i} sequence is ${input.sequenceNumber}, expected ` +
+          `${NON_FINAL_SEQUENCE} (non-final so BIP65 locktime is enforced)`,
+      );
+    }
+    if (binToHex(input.unlockingBytecode) !== expectedUnlock) {
+      throw new Error(
+        `permissionless carry-over input ${i} unlock is not signatureless carryOver ` +
+          '(expected empty sig pushes + a1=true, a2=true, a3=false, carryOver=true + pool redeem script)',
+      );
+    }
+    sumInSats += matched.valueSatoshis;
+  }
+
+  if (tx.outputs.length !== 1) {
+    throw new Error(
+      `permissionless carry-over must have exactly ONE output (back to the pool), ` +
+        `got ${tx.outputs.length}`,
+    );
+  }
+  const outputs = summarizeOutputs(tx);
+  const output = outputs[0]!;
+  if (output.tokenCategoryHex) {
+    throw new Error(
+      `permissionless carry-over output carries token category ${output.tokenCategoryHex}`,
+    );
+  }
+  if (output.lockingBytecodeHex !== config.lockingBytecodeHex) {
+    throw new Error(
+      `permissionless carry-over output locking bytecode ${output.lockingBytecodeHex} ` +
+        `(${output.address ?? 'unknown address'}) is not the same pool locking bytecode ` +
+        `${config.lockingBytecodeHex} (${config.poolAddress})`,
+    );
+  }
+  const sumOutSats = output.valueSats;
+  const feeSats = sumInSats - sumOutSats;
+  if (feeSats < 0n) {
+    throw new Error(
+      `permissionless carry-over output (${sumOutSats}) exceeds the pool inputs (${sumInSats})`,
+    );
+  }
+  const feeBoundSats = gen6FeeBound(tx.inputs.length);
+  if (feeSats > feeBoundSats) {
+    throw new Error(
+      `permissionless carry-over fee ${feeSats} sats exceeds the contract fee bound ` +
+        `${feeBoundSats} sats (600 * ${tx.inputs.length} + 2000)`,
+    );
+  }
+  if (expectedFeeSats !== undefined && feeSats !== expectedFeeSats) {
+    throw new Error(
+      `permissionless carry-over fee ${feeSats} != expected fee ${expectedFeeSats}`,
+    );
+  }
+  return {
+    tx,
+    sumInSats,
+    sumOutSats,
+    feeSats,
+    outputs,
+    selection: CARRY_OVER_SELECTION,
+    permissionless: true,
+    feeBoundSats,
   };
 }
 
