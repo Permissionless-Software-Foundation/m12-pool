@@ -218,7 +218,7 @@ const record = {
       treasury: binToHex(params.treasury),
       windowStart: params.windowStart.toString(),
       window: params.window.toString(),
-      feeCeiling: params.feeCeiling.toString(),
+      feeCeiling: (params.feeCeiling ?? GEN0_DEFAULTS.feeCeiling).toString(),
     },
     windowOpensAtHeight: (params.windowStart + params.window).toString(),
     scriptHash: info.scriptHash,

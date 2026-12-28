@@ -22,16 +22,63 @@ import {
   hexToBin,
 } from '@bitauth/libauth';
 import {
+  ARTIFACT33_PATH,
+  ARTIFACT32_PATH,
   ARTIFACT_PATH,
   REAL_PUBKEYS,
   addressInfo,
+  addressInfo32,
+  addressInfo33,
   instantiatePool,
+  instantiatePool32,
+  instantiatePool33,
+  isGen6Type,
   offlineProvider,
   validateDeployParams,
   windowOpenHeight,
+  type ContractType,
   type PoolParams,
   type Role,
 } from '../lib/pool.js';
+
+/**
+ * Gen-5 (direct-to-contract) pool instances use the P2SH32 variant so the
+ * announced pool address is a mainnet P2SH32 cashaddr (required by the
+ * pin-service pool-registry adapter). Gen-0..4 legacy configs stay P2SH20.
+ */
+export const GEN5_CONTRACT_TYPE: ContractType = 'p2sh32';
+
+/**
+ * Gen-6 (M12Pool33) contract type. Opt in EXPLICITLY via
+ * `makeLoopConfig({ contractType: GEN6_CONTRACT_TYPE })`: P2SH32 like Gen-5
+ * (lesson from Gen-5: the default was P2SH20), permissionless carry-over,
+ * input-proportional fee bound `600 * nInputs + 2000` (no feeCeiling arg).
+ */
+export const GEN6_CONTRACT_TYPE: ContractType = 'p2sh32-gen6';
+
+/** In-script fee bound for M12Pool33 (both paths): 600 sats/input + 2000. */
+export const GEN6_FEE_PER_INPUT_SATS = 600n;
+export const GEN6_FEE_BASE_SATS = 2_000n;
+
+/** `fee <= 600 * nInputs + 2000` (the M12Pool33 in-script bound). */
+export function gen6FeeBound(inputCount: number | bigint): bigint {
+  return GEN6_FEE_PER_INPUT_SATS * BigInt(inputCount) + GEN6_FEE_BASE_SATS;
+}
+
+/** True when `config` is a Gen-6 M12Pool33 instance. */
+export function isGen6Config(config: Pick<LoopConfig, 'contractType'>): boolean {
+  return isGen6Type(config.contractType);
+}
+
+/**
+ * The fee ceiling that actually applies to a tx with `inputCount` pool inputs:
+ *  - Gen-0..5: the fixed constructor feeCeiling.
+ *  - Gen-6 M12Pool33: the input-proportional formula `600 * nInputs + 2000`.
+ */
+export function maxFeeSats(config: LoopConfig, inputCount: number): bigint {
+  if (isGen6Config(config)) return gen6FeeBound(inputCount);
+  return config.feeCeilingSats;
+}
 
 /** Payout legs the loop harness can pay. `op3` (Chris) is standby for Gen-0. */
 export type PayoutLeg = 'sam' | 'devops' | 'treasury';
@@ -58,20 +105,39 @@ export interface LoopConfig {
   label: string;
   /** Constructor params of the deployed contract instance. */
   params: PoolParams;
+  /**
+   * Pool contract/locking type: 'p2sh20' (Gen-0..4), 'p2sh32' (Gen-5
+   * M12Pool32) or 'p2sh32-gen6' (Gen-6 M12Pool33, P2SH32 + permissionless
+   * carry-over).
+   */
+  contractType: ContractType;
   /** Optimised redeem script (hex) of this exact instance. */
   redeemScriptHex: string;
-  /** P2SH20 locking bytecode holding the pool funds (hex). */
+  /** P2SH20/P2SH32 locking bytecode holding the pool funds (hex). */
   lockingBytecodeHex: string;
-  /** P2SH20 script hash (hex). */
+  /** Script hash (hex): hash160 for P2SH20, hash256 for P2SH32. */
   scriptHash: string;
   /** Mainnet P2SH address of the pool (display only). */
   poolAddress: string;
-  /** The single pool UTXO the settlement spends. */
+  /**
+   * Primary pool UTXO. Legacy single-input configs spend only this UTXO;
+   * gather (Gen-5) configs also populate {@link utxos} and spend them all.
+   */
   utxo: LoopUtxo;
+  /**
+   * Every pool UTXO the settlement gathers (Gen-5 direct-to-contract).
+   * Absent on legacy configs, where the spend set is `[utxo]`.
+   */
+  utxos?: readonly LoopUtxo[];
   payout: Record<PayoutLeg, LoopPayoutTarget>;
   /** Absolute CLTV height: no spend before this block. */
   windowOpenHeight: bigint;
-  /** Sats the spend may burn (constructor arg). */
+  /**
+   * Sats the spend may burn. Gen-0..5: the fixed constructor feeCeiling.
+   * Gen-6 M12Pool33: the input-proportional formula bound for the configured
+   * input set (`600 * n + 2000`); tx validation uses {@link maxFeeSats} with
+   * the transaction's own input count.
+   */
   feeCeilingSats: bigint;
   /** Operators who participate in the loop round (2-op or 3-op). */
   operators: readonly LoopOperator[];
@@ -80,9 +146,21 @@ export interface LoopConfig {
 export interface LoopConfigInput {
   label: string;
   params: PoolParams;
+  /** Primary pool UTXO. When `utxos` is omitted the spend set is `[utxo]`. */
   utxo: LoopUtxo;
+  /**
+   * Full gather set (Gen-5). Must include `utxo`; the settlement spends EVERY
+   * entry. Omit for legacy single-input configs.
+   */
+  utxos?: readonly LoopUtxo[];
   payout: Record<PayoutLeg, LoopPayoutTarget>;
   operators?: readonly LoopOperator[];
+  /**
+   * Pool contract type. Defaults to 'p2sh20' (legacy Gen-0..4); Gen-5 callers
+   * pass GEN5_CONTRACT_TYPE ('p2sh32'); Gen-6 (M12Pool33) callers pass
+   * GEN6_CONTRACT_TYPE ('p2sh32-gen6') explicitly.
+   */
+  contractType?: ContractType;
   artifact?: Artifact;
 }
 
@@ -139,6 +217,22 @@ export function loadArtifact(): Artifact {
   return cachedArtifact;
 }
 
+let cachedArtifact32: Artifact | undefined;
+
+/** Committed Gen-5 P2SH32 artifact (M12Pool32.cash). */
+export function loadArtifact32(): Artifact {
+  cachedArtifact32 ??= JSON.parse(readFileSync(fileURLToPath(ARTIFACT32_PATH), 'utf8')) as Artifact;
+  return cachedArtifact32;
+}
+
+let cachedArtifact33: Artifact | undefined;
+
+/** Committed Gen-6 P2SH32 artifact (M12Pool33.cash, permissionless carry-over). */
+export function loadArtifact33(): Artifact {
+  cachedArtifact33 ??= JSON.parse(readFileSync(fileURLToPath(ARTIFACT33_PATH), 'utf8')) as Artifact;
+  return cachedArtifact33;
+}
+
 export function hash160ToP2pkhLock(hash160Hex: string): Uint8Array {
   return Uint8Array.from([0x76, 0xa9, 0x14, ...hexToBin(hash160Hex), 0x88, 0xac]);
 }
@@ -165,6 +259,13 @@ function deriveParams(): PoolParams {
   };
 }
 
+function requireFeeCeiling(params: PoolParams): bigint {
+  if (params.feeCeiling === undefined) {
+    throw new Error('Gen-0..5 pool params require feeCeiling');
+  }
+  return params.feeCeiling;
+}
+
 /**
  * Build an immutable loop config from explicit params and payout targets.
  * Payout hash160s are checked against the contract's whitelist (hash160(op1),
@@ -172,8 +273,16 @@ function deriveParams(): PoolParams {
  */
 export function makeLoopConfig(input: LoopConfigInput): LoopConfig {
   const { params } = input;
-  const artifact = input.artifact ?? loadArtifact();
-  const info = addressInfo(artifact, params, offlineProvider());
+  const contractType: ContractType = input.contractType ?? 'p2sh20';
+  const gen6 = isGen6Type(contractType);
+  const artifact =
+    input.artifact ??
+    (gen6 ? loadArtifact33() : contractType === 'p2sh32' ? loadArtifact32() : loadArtifact());
+  const info = gen6
+    ? addressInfo33(artifact, params, offlineProvider())
+    : contractType === 'p2sh32'
+      ? addressInfo32(artifact, params, offlineProvider())
+      : addressInfo(artifact, params, offlineProvider());
   const expected: Record<PayoutLeg, string> = {
     sam: binToHex(hash160(params.op1)),
     devops: binToHex(hash160(params.op2)),
@@ -198,13 +307,35 @@ export function makeLoopConfig(input: LoopConfigInput): LoopConfig {
       throw new Error(`${leg} payout address does not decode to its hash160`);
     }
   }
-  if (input.utxo.valueSatoshis <= 0n) throw new Error('pool UTXO value must be positive');
-  if (!/^[0-9a-f]{64}$/.test(input.utxo.txid)) {
-    throw new Error('pool UTXO txid must be 64 lowercase hex chars');
+  const utxos = [...(input.utxos ?? [input.utxo])];
+  if (utxos.length === 0) throw new Error('pool spend set must contain at least one UTXO');
+  const seenOutpoints = new Set<string>();
+  for (const utxo of utxos) {
+    if (utxo.valueSatoshis <= 0n) throw new Error('pool UTXO value must be positive');
+    if (!/^[0-9a-f]{64}$/.test(utxo.txid)) {
+      throw new Error('pool UTXO txid must be 64 lowercase hex chars');
+    }
+    if (!Number.isSafeInteger(utxo.vout) || utxo.vout < 0) {
+      throw new Error('pool UTXO vout must be a non-negative safe integer');
+    }
+    const outpoint = `${utxo.txid}:${utxo.vout}`;
+    if (seenOutpoints.has(outpoint)) {
+      throw new Error(`duplicate pool UTXO outpoint ${outpoint}`);
+    }
+    seenOutpoints.add(outpoint);
+  }
+  // The primary `utxo` must be one of the gathered UTXOs.
+  const primaryOutpoint = `${input.utxo.txid}:${input.utxo.vout}`;
+  if (!seenOutpoints.has(primaryOutpoint)) {
+    throw new Error(`primary pool UTXO ${primaryOutpoint} is not in the gather set`);
   }
 
   // Cross-check the CashScript instance's own locking bytecode (network-independent).
-  const instanceLock = instantiatePool(artifact, params, offlineProvider()).lockingBytecode;
+  const instanceLock = gen6
+    ? instantiatePool33(artifact, params, offlineProvider()).lockingBytecode
+    : contractType === 'p2sh32'
+      ? instantiatePool32(artifact, params, offlineProvider()).lockingBytecode
+      : instantiatePool(artifact, params, offlineProvider()).lockingBytecode;
   if (instanceLock !== info.lockingBytecodeHex) {
     throw new Error('CashScript instance locking bytecode disagrees with addressInfo');
   }
@@ -212,18 +343,24 @@ export function makeLoopConfig(input: LoopConfigInput): LoopConfig {
   return {
     label: input.label,
     params,
+    contractType,
     redeemScriptHex: info.redeemScriptHex,
     lockingBytecodeHex: info.lockingBytecodeHex,
     scriptHash: info.scriptHash,
     poolAddress: info.mainnet,
-    utxo: { ...input.utxo },
+    utxo: { ...utxos[0]! },
+    ...(input.utxos ? { utxos: utxos.map((utxo) => ({ ...utxo })) } : {}),
     payout: {
       sam: { ...input.payout.sam },
       devops: { ...input.payout.devops },
       treasury: { ...input.payout.treasury },
     },
     windowOpenHeight: windowOpenHeight(params),
-    feeCeilingSats: params.feeCeiling,
+    // Gen-6 has no feeCeiling constructor arg: report the formula bound for
+    // the configured input set (validation still uses the tx input count).
+    feeCeilingSats: gen6
+      ? gen6FeeBound(utxos.length)
+      : requireFeeCeiling(params),
     operators: input.operators ?? ['op1', 'op2'],
   };
 }
@@ -282,7 +419,7 @@ export function loadGen0Config(): LoopConfig {
     treasury: binToHex(params.treasury),
     windowStart: params.windowStart.toString(),
     window: params.window.toString(),
-    feeCeiling: params.feeCeiling.toString(),
+    feeCeiling: requireFeeCeiling(params).toString(),
   };
   for (const [key, value] of Object.entries(expected)) {
     const recorded = (instance.params as Record<string, string>)[key];
@@ -331,6 +468,18 @@ export function operatorPayoutTarget(config: LoopConfig, role: LoopOperator): Lo
         ? config.payout.devops.hash160Hex
         : binToHex(hash160(config.params.op3));
   return { role, hash160Hex, cashAddress: p2pkhAddress(hash160Hex) };
+}
+
+/**
+ * The full pool UTXO gather set. Legacy configs without `utxos` spend `[utxo]`.
+ */
+export function poolUtxos(config: LoopConfig): readonly LoopUtxo[] {
+  return config.utxos && config.utxos.length > 0 ? config.utxos : [config.utxo];
+}
+
+/** Sum of every pool UTXO the settlement gathers (sumIn at settlement time). */
+export function poolInputValueSatoshis(config: LoopConfig): bigint {
+  return poolUtxos(config).reduce((sum, utxo) => sum + utxo.valueSatoshis, 0n);
 }
 
 /** Contract whitelist for settle outputs: hash160 of each embedded key + treasury. */

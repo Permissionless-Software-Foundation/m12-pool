@@ -1,0 +1,16 @@
+{
+  "schema": "m12/canary-manifest/1",
+  "epoch": "gen5-direct-to-contract",
+  "createdAt": "2026-12-20T20:30:00.000Z",
+  "note": "Gen-5 payment-loop canaries — first pin fees paid DIRECTLY to the on-chain registry pool (PSP1 epoch, satsPerMb 2000, pool P2SH32 pwkte358…82cs8e). Eligibility per operator leg.",
+  "canaries": [
+    {
+      "name": "canary-gen5-01.bin",
+      "sizeBytes": 65536,
+      "eligibility": {
+        "chris": true
+      },
+      "cid": "bafkreicmc2ygg2a4ypvisq7dkcmwuzx4kepdpnw5tza4vt6rgua64tzr54"
+    }
+  ]
+}

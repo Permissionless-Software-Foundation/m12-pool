@@ -20,10 +20,17 @@
  *    gives every subject the same number of scores, the mean is exactly the
  *    score sum divided by that common count, so allocation is done with exact
  *    integer arithmetic on the score sums.
- *  - `poolValue - feeBudget` is split across operators by weight with
- *    **largest-remainder rounding** to whole satoshis. Exact fractional ties
- *    are broken by the operator declaration order (op1 first), which makes the
- *    result stable across runs and platforms.
+ *  - `poolValue - feeBudget` is the distributable amount. Operators receive it
+ *    by weight with **largest-remainder rounding** to whole satoshis. Exact
+ *    fractional ties are broken by the operator declaration order (op1 first),
+ *    which makes the result stable across runs and platforms.
+ *  - Gen-5 (direct-to-contract) reserves a treasury share of the distributable
+ *    amount, 20% = 2000 basis points (`treasuryShareBps: 2000`). That slice is
+ *    rounded half-up using the same `roundHalfUp` arithmetic as scoring; the
+ *    remaining 80% is split across operators by weight. Legacy Gen-1..4
+ *    rounds leave `treasuryShareBps` at 0 (operators get the whole
+ *    distributable amount; treasury only receives the rounding remainder and
+ *    excluded rounds).
  *  - Everything left over (largest-remainder remainder and any unallocated
  *    amount) goes to treasury. A sub-dust treasury remainder is absorbed into
  *    the miner fee so the settle stays relayable.
@@ -37,7 +44,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { fail, isEntrypoint, parseCli } from './cli.js';
 import { GEN0_LOOP } from './config.js';
-import { computeComposite, type Metrics } from './scoring.js';
+import { computeComposite, roundHalfUp, type Metrics } from './scoring.js';
 
 export type OperatorRole = 'op1' | 'op2' | 'op3';
 
@@ -113,6 +120,11 @@ export interface PayoutPlan {
   /** op3 (human slot) payout; always 0n for 2-operator rounds. */
   op3Sats: bigint;
   treasurySats: bigint;
+  /**
+   * Treasury share of the distributable amount in basis points (2000 = Gen-5
+   * 80/20 split; 0 = legacy Gen-1..4 operator split).
+   */
+  treasuryShareBps?: number;
   roundComplete: boolean;
   submitters: string[];
   missingSubmitters: string[];
@@ -139,6 +151,12 @@ export interface AggregateOptions {
   dustSats?: bigint;
   /** Required submitters; defaults to every operator. */
   requiredSubmitters?: readonly string[];
+  /**
+   * Treasury share of the distributable amount in basis points (0..10000).
+   * 0 (default) is the legacy Gen-1..4 split (operators get the whole
+   * distributable amount). Gen-5 uses 2000 = 80% operators / 20% treasury.
+   */
+  treasuryShareBps?: number;
 }
 
 const DEFAULT_POOL_VALUE = 50_000n;
@@ -190,6 +208,30 @@ export function largestRemainderAllocation(
   return floors;
 }
 
+/**
+ * Treasury slice of `distributable` in satoshis, rounded half-up (same
+ * arithmetic as scoring's `roundHalfUp`). `treasuryShareBps` is basis points
+ * (2000 = 20%).
+ */
+export function treasuryShareSats(distributable: bigint, treasuryShareBps: number): bigint {
+  if (
+    typeof treasuryShareBps !== 'number' ||
+    !Number.isInteger(treasuryShareBps) ||
+    treasuryShareBps < 0 ||
+    treasuryShareBps > 10_000
+  ) {
+    throw new Error(
+      `treasuryShareBps must be an integer in 0..10000, got ${String(treasuryShareBps)}`,
+    );
+  }
+  if (distributable < 0n) throw new Error('distributable amount must be >= 0');
+  if (treasuryShareBps === 0) return 0n;
+  return roundHalfUp({
+    numerator: distributable * BigInt(treasuryShareBps),
+    denominator: 10_000n,
+  });
+}
+
 /** Pure aggregation. See the module header for the rules. */
 export function aggregateScores(options: AggregateOptions): PayoutPlan {
   const operators = [...(options.operators ?? (['op1', 'op2'] as const))];
@@ -216,6 +258,9 @@ export function aggregateScores(options: AggregateOptions): PayoutPlan {
   const poolValueSats = options.poolValueSats ?? DEFAULT_POOL_VALUE;
   const feeBudgetSats = options.feeBudgetSats ?? DEFAULT_FEE_BUDGET;
   const dustSats = options.dustSats ?? DEFAULT_DUST;
+  const treasuryShareBps = options.treasuryShareBps ?? 0;
+  // Validate the basis points eagerly (0..10000 integer).
+  treasuryShareSats(0n, treasuryShareBps);
   const epoch = options.epoch ?? 'unspecified';
   if (poolValueSats <= 0n) throw new Error('poolValueSats must be positive');
   if (feeBudgetSats < 0n) throw new Error('feeBudgetSats must be >= 0');
@@ -303,8 +348,14 @@ export function aggregateScores(options: AggregateOptions): PayoutPlan {
     if (totalWeight === 0n) {
       notes.push('all scores are zero: personnel share is empty, treasury receives the distributable amount');
     } else {
+      // Gen-5 80/20: reserve the treasury share (half-up) first, then split the
+      // operator pool by score weights with largest-remainder rounding. With
+      // treasuryShareBps = 0 the operator pool is the whole distributable
+      // amount, exactly as in Gen-1..4.
+      const treasuryReserved = treasuryShareSats(distributable, treasuryShareBps);
+      const operatorPool = distributable - treasuryReserved;
       const split = largestRemainderAllocation(
-        distributable,
+        operatorPool,
         operators.map((operator) => sums[operator]!),
       );
       operators.forEach((operator, index) => allocations.set(operator, split[index]!));
@@ -352,6 +403,7 @@ export function aggregateScores(options: AggregateOptions): PayoutPlan {
     devopsSats,
     op3Sats,
     treasurySats,
+    treasuryShareBps,
     roundComplete,
     submitters,
     missingSubmitters,
@@ -381,6 +433,8 @@ export interface PlanJson {
   op3Sats?: string;
   treasurySats: string;
   sumOutSats: string;
+  /** Present only when a nonzero treasury share is configured (Gen-5: 2000). */
+  treasuryShareBps?: number;
 }
 
 /** Machine-readable plan document (satoshis are decimal strings). */
@@ -406,6 +460,7 @@ export function planToJson(plan: PayoutPlan): PlanJson {
     ...(includeOp3 ? { op3Sats: plan.op3Sats.toString() } : {}),
     treasurySats: plan.treasurySats.toString(),
     sumOutSats: sumOut.toString(),
+    ...(plan.treasuryShareBps ? { treasuryShareBps: plan.treasuryShareBps } : {}),
   };
 }
 
@@ -419,6 +474,11 @@ export function planFromJson(raw: unknown): PayoutPlan {
   const devopsSats = requireBigInt(doc.devopsSats, 'devopsSats');
   const op3Sats = doc.op3Sats === undefined ? 0n : requireBigInt(doc.op3Sats, 'op3Sats');
   const treasurySats = requireBigInt(doc.treasurySats, 'treasurySats');
+  const treasuryShareBps =
+    doc.treasuryShareBps === undefined ? 0 : Number(doc.treasuryShareBps);
+  if (!Number.isInteger(treasuryShareBps) || treasuryShareBps < 0 || treasuryShareBps > 10_000) {
+    throw new Error(`plan treasuryShareBps must be an integer in 0..10000, got ${String(doc.treasuryShareBps)}`);
+  }
   const total = samSats + devopsSats + op3Sats + treasurySats;
   if (poolValueSats !== total + feeSats) {
     throw new Error(
@@ -436,6 +496,7 @@ export function planFromJson(raw: unknown): PayoutPlan {
     devopsSats,
     op3Sats,
     treasurySats,
+    treasuryShareBps,
     roundComplete: doc.roundComplete === true,
     submitters: strArray(doc.submitters),
     missingSubmitters: strArray(doc.missingSubmitters),
@@ -490,6 +551,7 @@ Options:
                           an 'operators' array in the file selects 2-op or 3-op)
   --fee <sats>            fee budget, default 1000
   --pool-value <sats>     pool value, default 50000
+  --treasury-share-bps <n> treasury share in basis points (Gen-5: 2000 = 20%; default 0)
   --epoch <name>          round label
   --out <file>            also write the plan JSON to this path
   --help
@@ -518,6 +580,9 @@ function main(argv: string[]): void {
     feeBudgetSats: typeof cli.fee === 'string' ? BigInt(cli.fee) : undefined,
     poolValueSats:
       typeof cli['pool-value'] === 'string' ? BigInt(cli['pool-value']) : GEN0_LOOP.utxo.valueSatoshis,
+    ...(typeof cli['treasury-share-bps'] === 'string'
+      ? { treasuryShareBps: Number(cli['treasury-share-bps']) }
+      : {}),
   });
   const doc = planToJson(plan);
   const json = `${JSON.stringify(doc, null, 2)}\n`;
