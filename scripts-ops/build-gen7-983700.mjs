@@ -99,7 +99,7 @@ function parseArgs(argv) {
     const body = arg.slice(2)
     const eq = body.indexOf('=')
     const name = eq === -1 ? body : body.slice(0, eq)
-    if (name === 'help' || name === 'broadcast') {
+    if (name === 'help' || name === 'broadcast' || name === 'no-embedded-funding') {
       flags[name] = true
       continue
     }
