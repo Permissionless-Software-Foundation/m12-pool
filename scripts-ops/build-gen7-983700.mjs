@@ -62,6 +62,13 @@ Options:
   --utxos <file|fetch>       UTXO list file (fulcrum JSON or our internal shape), or
                              "fetch" to query fulcrum at the pool address. Merged with
                              the embedded funding UTXO (deduplicated).
+  --no-embedded-funding      do NOT force-add the embedded 50 000-sat funding UTXO
+                             (GEN7_FUNDING_UTXO). Required when the funding outpoint has
+                             ALREADY been consumed by an earlier consolidation/settle
+                             (e.g. unlock-day flow: consolidate ALL pool UTXOs first, then
+                             settle from the single carry-over UTXO) — including a spent
+                             prevout makes the tx invalid at broadcast. UTXOs still come
+                             from --utxos/--extra-utxo as usual.
   --extra-utxo <txid:vout:valueSats>  add a canary-payment UTXO (repeatable)
   --out <file-or-dir>        output target (default out/gen7). A directory gets
                              unsigned-tx.hex + plan.json; a .hex file writes the tx
@@ -204,7 +211,12 @@ async function main() {
     }
   }
   const extras = extraUtxos.map(parseExtraUtxoSpec)
-  const utxos = mergeUtxos([GEN7_FUNDING_UTXO], [...collected, ...extras])
+  const noEmbeddedFunding = flags['no-embedded-funding'] === 'true' || flags['no-embedded-funding'] === true
+  const baseUtxos = noEmbeddedFunding ? [] : [GEN7_FUNDING_UTXO]
+  if (noEmbeddedFunding) {
+    console.log('embedded funding UTXO EXCLUDED (--no-embedded-funding): settling from carry-over UTXO(s) only')
+  }
+  const utxos = mergeUtxos(baseUtxos, [...collected, ...extras])
   if (utxos.length === 0) throw new Error('ASSERTION FAILED: no pool UTXOs')
   const sumIn = sumUtxoValues(utxos)
   console.log(`pool UTXOs: ${utxos.length}, sumIn: ${sumIn} sats`)
